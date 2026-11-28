@@ -314,6 +314,8 @@ export type AppRequests = {
   }): Record<string, number>;
   getOsNotifications(): boolean;
   setOsNotifications(input: { enabled: boolean }): boolean;
+  getSuppressUpdateBanner(): boolean;
+  setSuppressUpdateBanner(input: { enabled: boolean }): boolean;
   getDefaultDirectory(input: {
     selector: import("@letta-ai/letta-agent-sdk").ComputerSelector | null;
   }): string;

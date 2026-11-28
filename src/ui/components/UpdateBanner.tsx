@@ -9,6 +9,8 @@
  * (Harry's requirement: re-show on launch); the newer-version re-arm
  * extension is OFF per the v2r4 note.
  */
+import { useEffect, useState } from "react";
+
 import { CloseIcon } from "./icons.js";
 
 import { useAppStore } from "../store";
@@ -23,8 +25,17 @@ export function UpdateBanner() {
   // strictly-older-observed only — the anomalous misordered-publish case.
   // The equal case (healthy current install) is normal, never banners.
   const isAdvisory = update.state === "up-to-date" && update.observedOlderThanInstalled;
-  const dismissed = update.dismissedFor === update.version;
-  const show = (isUpdate || isAdvisory) && !dismissed;
+  // Session dismissal is PROCESS-LIFETIME (v2r4 contract): dismissed stays
+  // dismissed until app restart, even for a newer version. The shipped
+  // per-version re-arm was drift; reverted per the accepted gate.
+  const sessionDismissed = update.dismissedFor !== null;
+  // Durable suppression (the checkbox) — fetched once; toggling in Settings
+  // re-reads on next banner render via the store's settings refresh.
+  const [suppressed, setSuppressed] = useState(false);
+  useEffect(() => {
+    void window.bridge.getSuppressUpdateBanner().then(setSuppressed).catch(() => undefined);
+  }, []);
+  const show = (isUpdate || isAdvisory) && !sessionDismissed && !suppressed;
   if (!show) return null;
 
   if (isAdvisory) {

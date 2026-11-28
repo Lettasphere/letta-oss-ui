@@ -29,6 +29,8 @@ const METHODS = [
   "markAllConversationsRead",
   "getOsNotifications",
   "setOsNotifications",
+  "getSuppressUpdateBanner",
+  "setSuppressUpdateBanner",
   "getDefaultDirectory",
   "getTargetFolder",
   "setTargetFolder",

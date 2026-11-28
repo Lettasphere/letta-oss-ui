@@ -611,9 +611,17 @@ export async function archiveConversation(conversationId: string): Promise<void>
   forgetConversation(conversationId);
 }
 
+const DEBUG_HISTORY = process.env.LETTASPHERE_DEBUG_HISTORY === "1";
+let histSeq = 0;
+
 export async function loadHistory(conversationId: string, limit: number): Promise<HistoryResult> {
   const sdk = await ensureClient();
+  const t0 = Date.now();
   const page = await sdk.conversations.listMessages(conversationId, { limit, order: "desc" });
+  if (DEBUG_HISTORY) {
+    // Sanitized: counts and timing only — no content, no identifiers.
+    console.log(`[history#${++histSeq}] listMessages ms=${Date.now() - t0} requested=${limit} returned=${page.messages?.length ?? 0} hasMore=${page.hasMore ?? "absent"}`);
+  }
   const history = projectHistory(page.messages);
   const turn = turns.get(conversationId);
   return {
