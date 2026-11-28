@@ -2,6 +2,22 @@ import { LettaAgentClient, type ComputerSelector } from "@letta-ai/letta-agent-s
 import { getConnectionConfig, load } from "./settings.js";
 
 /**
+ * Sanitized folder-chain diagnostics behind LETTASPHERE_DEBUG_BROWSE=1.
+ * Logs STAGE + timing + error class + reply FIELD NAMES (allowlisted) —
+ * never values, paths, credentials, or identifiers. Correlation IDs are
+ * anonymous per-attempt counters. Opt-in env var: disabled = the gate
+ * is checked once at module scope; no logging code runs when off.
+ */
+const DEBUG_BROWSE = process.env.LETTASPHERE_DEBUG_BROWSE === "1";
+let debugSeq = 0;
+function dbg(stage: string, detail: Record<string, string | number | boolean>): void {
+  if (!DEBUG_BROWSE) return;
+  const id = ++debugSeq;
+  const parts = Object.entries(detail).map(([k, v]) => `${k}=${String(v).slice(0, 60)}`);
+  console.log(`[browse#${id}] ${stage} ${parts.join(" ")}`);
+}
+
+/**
  * Remote/sandbox directory browsing for the folder picker.
  *
  * COMPUTERS: speaks the remote-environment listener protocol directly —
@@ -40,6 +56,7 @@ async function envListClient(connectionId: string): Promise<{
   close: () => Promise<void>;
 }> {
   const hit = envClients.get(connectionId);
+  dbg("env-socket-lookup", { cached: hit !== undefined });
   if (hit) {
     // cache-buster: a cached socket can be dead (server rotated the lease,
     // network blip) — requestRaw on it hangs until the caller's timeout.
@@ -55,6 +72,7 @@ async function envListClient(connectionId: string): Promise<{
       ]);
       return hit as never;
     } catch {
+      dbg("env-socket-ping-dead", {});
       await (hit as { close: () => Promise<void> }).close().catch(() => undefined);
       envClients.delete(connectionId);
     }
@@ -88,6 +106,7 @@ function evictEnvClient(connectionId: string): void {
 }
 
 async function listOnComputer(selector: ComputerSelector, path: string): Promise<string[]> {
+  dbg("list-on-computer-entry", {});
   // resolve() can hang (API stall) — cap it; a hung resolve previously hung
   // the whole browse chain despite transport-level guards.
   const resolved = await Promise.race([
@@ -105,6 +124,7 @@ async function listOnComputer(selector: ComputerSelector, path: string): Promise
   }
   const env = await envListClient(resolved.connectionId);
   const requestId = `browse-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  dbg("list-in-directory-request", {});
   const reply = (await env.requestRaw(
     { type: "list_in_directory", path, request_id: requestId, include_files: false },
     {
@@ -205,6 +225,9 @@ export function clearBrowseCache(): void {
 export async function getDefaultDirectory(
   selector: ComputerSelector | string | null,
 ): Promise<string> {
+  dbg("default-directory-entry", {
+    selectorKind: selector === "remote-default" ? "remote-default" : selector === null ? "null" : typeof selector === "object" && "deviceId" in selector ? "deviceId" : typeof selector,
+  });
   // "remote-default": the app's remote-env mode target — this machine's own
   // registration (the spawn the runtime owns). Resolves via its connection.
   let effectiveSelector: ComputerSelector | null;
@@ -224,10 +247,12 @@ export async function getDefaultDirectory(
   } else {
     effectiveSelector = (selector ?? null) as ComputerSelector | null;
   }
+  dbg("transport-branch", { path: effectiveSelector ? "env" : "sandbox" });
   const transport: RawClient = effectiveSelector
     ? await envListClientFor(effectiveSelector)
     : await sandboxTransport();
   const requestId = `dflt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const t1 = Date.now();
   const reply = (await transport.requestRaw(
     { type: "get_cwd_map", request_id: requestId },
     {
@@ -235,12 +260,21 @@ export async function getDefaultDirectory(
         message?.type === "get_cwd_map_response" && message?.request_id === requestId,
     },
   )) as { success?: boolean; boot_working_directory?: string; error?: string };
+  dbg("get-cwd-map-reply", {
+    ms: Date.now() - t1,
+    success: reply.success ?? "absent",
+    // FIELD NAMES only (allowlisted), never values: the reply-shape probe.
+    hasBootDir: reply.boot_working_directory !== undefined,
+    errorPresent: reply.error !== undefined,
+  });
   if (!reply.success) throw new Error(reply.error ?? "Could not read the default folder.");
   return reply.boot_working_directory ?? "/";
 }
 
 async function envListClientFor(selector: ComputerSelector): Promise<RawClient> {
+  const t0 = Date.now();
   const resolved = await client().computers.resolve(selector);
+  dbg("computers-resolve", { ms: Date.now() - t0, online: Boolean(resolved.connectionId) });
   if (!resolved.connectionId) throw new Error("That computer is offline.");
   const env = await envListClient(resolved.connectionId);
   return env as unknown as RawClient;

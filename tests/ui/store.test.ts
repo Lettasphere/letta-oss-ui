@@ -121,6 +121,8 @@ function createBridge() {
     }),
     checkForUpdates: vi.fn().mockResolvedValue(null),
     checkForUpdatesOnNavigation: vi.fn(),
+    getSuppressUpdateBanner: vi.fn().mockReturnValue(false),
+    setSuppressUpdateBanner: vi.fn().mockReturnValue(false),
     dismissUpdateBanner: vi.fn().mockReturnThis(),
     openReleasePage: vi.fn().mockResolvedValue(false),
   } satisfies Record<keyof AppBridge, unknown>;

@@ -12,6 +12,10 @@ import { useAppStore } from "../store";
 export function UpdateSection() {
   const update = useAppStore((state) => state.update);
   const [checking, setChecking] = useState(false);
+  const [suppress, setSuppress] = useState(false);
+  useEffect(() => {
+    void window.bridge.getSuppressUpdateBanner().then(setSuppress).catch(() => undefined);
+  }, []);
   const version = update.version?.replace(/^v/, "") ?? null;
 
   const onCheck = async () => {
@@ -94,6 +98,20 @@ export function UpdateSection() {
           >
             {checking || update.state === "checking" ? "Checking…" : "Check for updates"}
           </button>
+
+          <label className="flex items-center gap-2 pt-2 text-sm text-muted">
+            <input
+              type="checkbox"
+              checked={suppress}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setSuppress(next);
+                void window.bridge.setSuppressUpdateBanner({ enabled: next }).catch(() => undefined);
+              }}
+            />
+            <span>Don&rsquo;t show the update banner on the main screen</span>
+          </label>
+          <p className="text-xs text-muted-light">Updates still appear here in Settings.</p>
         </>
       )}
     </section>

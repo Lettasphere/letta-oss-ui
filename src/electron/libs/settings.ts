@@ -32,6 +32,9 @@ export type StoredSettings = {
   readCursors?: Record<string, number>;
   /** OS notifications for approvals/completions (default on). */
   osNotifications?: boolean;
+  /** Durable banner suppression (default false = show the banner).
+   * Session dismissal (the ✕) stays separate: per-session, non-persistent. */
+  suppressUpdateBanner?: boolean;
   conversationCwds?: Record<string, string>;
   sharedServer?: { enabled: boolean; port: number };
   /** The reused sandbox-browse conversation (created once, persisted). */

@@ -314,9 +314,14 @@ async function startCheck(): Promise<void> {
   }
 }
 
-/** Dismissal: strict process-lifetime (re-arm OFF per v2r4). */
+/**
+ * Dismissal: PROCESS-LIFETIME (the v2r4 accepted contract). Once dismissed,
+ * the banner stays hidden until app restart — even for a newer version.
+ * (The per-version re-arm that shipped was drift; reverted. The durable
+ * suppression is the SEPARATE checkbox setting, not this.)
+ */
 export function dismissUpdateBanner(): UpdateSnapshot {
-  mutate({ dismissedFor: state.version });
+  mutate({ dismissedFor: "dismissed" });
   return publicSnapshot();
 }
 

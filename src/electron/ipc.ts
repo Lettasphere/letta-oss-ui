@@ -135,6 +135,12 @@ const handlers: Handlers = {
     save({ ...stored, osNotifications: input.enabled });
     return input.enabled;
   },
+  getSuppressUpdateBanner: () => load().suppressUpdateBanner ?? false,
+  setSuppressUpdateBanner: (input) => {
+    const stored = load();
+    save({ ...stored, suppressUpdateBanner: input.enabled });
+    return input.enabled;
+  },
   markAllConversationsRead: (input) => {
     // Bulk: set the cursor for every listed conversation to its updatedAt
     // (or now) — one settings write.

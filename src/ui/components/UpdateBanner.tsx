@@ -9,12 +9,21 @@
  * (Harry's requirement: re-show on launch); the newer-version re-arm
  * extension is OFF per the v2r4 note.
  */
+import { useEffect, useState } from "react";
+
 import { CloseIcon } from "./icons.js";
 
 import { useAppStore } from "../store";
 
 export function UpdateBanner() {
   const update = useAppStore((state) => state.update);
+  // Durable suppression (the checkbox) — re-read on every update-state
+  // mutation (seq-keyed): a mid-session Settings toggle lands on the next
+  // event, not on remount. (Uncia #31 rider 3.)
+  const [suppressed, setSuppressed] = useState(false);
+  useEffect(() => {
+    void window.bridge.getSuppressUpdateBanner().then(setSuppressed).catch(() => undefined);
+  }, [update.seq]);
   // Available → the update banner. Up-to-date with an observed version →
   // the advisory line (matched/older install — Harry: it belongs on the
   // main screen, not just Settings). Both dismissable per-version.
@@ -23,8 +32,11 @@ export function UpdateBanner() {
   // strictly-older-observed only — the anomalous misordered-publish case.
   // The equal case (healthy current install) is normal, never banners.
   const isAdvisory = update.state === "up-to-date" && update.observedOlderThanInstalled;
-  const dismissed = update.dismissedFor === update.version;
-  const show = (isUpdate || isAdvisory) && !dismissed;
+  // Session dismissal is PROCESS-LIFETIME (v2r4 contract): dismissed stays
+  // dismissed until app restart, even for a newer version. The shipped
+  // per-version re-arm was drift; reverted per the accepted gate.
+  const sessionDismissed = update.dismissedFor !== null;
+  const show = (isUpdate || isAdvisory) && !sessionDismissed && !suppressed;
   if (!show) return null;
 
   if (isAdvisory) {
