@@ -247,6 +247,7 @@ export async function getDefaultDirectory(
   } else {
     effectiveSelector = (selector ?? null) as ComputerSelector | null;
   }
+  dbg("transport-branch", { path: effectiveSelector ? "env" : "sandbox" });
   const transport: RawClient = effectiveSelector
     ? await envListClientFor(effectiveSelector)
     : await sandboxTransport();

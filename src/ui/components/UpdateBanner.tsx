@@ -17,6 +17,13 @@ import { useAppStore } from "../store";
 
 export function UpdateBanner() {
   const update = useAppStore((state) => state.update);
+  // Durable suppression (the checkbox) — re-read on every update-state
+  // mutation (seq-keyed): a mid-session Settings toggle lands on the next
+  // event, not on remount. (Uncia #31 rider 3.)
+  const [suppressed, setSuppressed] = useState(false);
+  useEffect(() => {
+    void window.bridge.getSuppressUpdateBanner().then(setSuppressed).catch(() => undefined);
+  }, [update.seq]);
   // Available → the update banner. Up-to-date with an observed version →
   // the advisory line (matched/older install — Harry: it belongs on the
   // main screen, not just Settings). Both dismissable per-version.
@@ -29,12 +36,6 @@ export function UpdateBanner() {
   // dismissed until app restart, even for a newer version. The shipped
   // per-version re-arm was drift; reverted per the accepted gate.
   const sessionDismissed = update.dismissedFor !== null;
-  // Durable suppression (the checkbox) — fetched once; toggling in Settings
-  // re-reads on next banner render via the store's settings refresh.
-  const [suppressed, setSuppressed] = useState(false);
-  useEffect(() => {
-    void window.bridge.getSuppressUpdateBanner().then(setSuppressed).catch(() => undefined);
-  }, []);
   const show = (isUpdate || isAdvisory) && !sessionDismissed && !suppressed;
   if (!show) return null;
 

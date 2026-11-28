@@ -256,7 +256,11 @@ export type UpdateSnapshot = {
   lastSuccessfulCheckAt: number | null;
   /** Error of the last attempt (null iff the last attempt succeeded). */
   lastCheckError: string | null;
-  /** The tag the user dismissed the banner for (null = not dismissed). */
+  /**
+   * Process-lifetime dismissal (v2r4 contract): null = not dismissed; the
+   * literal "dismissed" = dismissed until app restart. The literal is
+   * RESERVED — no version tag can collide (tags are v-prefixed-numeric).
+   */
   dismissedFor: string | null;
   /**
    * True ONLY when the observed release is strictly OLDER than installed —
