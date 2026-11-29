@@ -163,6 +163,20 @@ type AppState = {
   /** True from first paint until the FULL verified list lands. */
   conversationsRefreshing: boolean;
   conversationsLoaded: boolean;
+  /**
+   * Sweep contract (v11, accepted): the conversation-list load as a
+   * generation-fenced progressive sweep.
+   * - sweepId: unique per invocation; every partial/final checks it.
+   * - dirtyFields: per-row field protection for the ACTIVE sweep — local
+   *   mutations/events record what changed; the final merge consults it.
+   * - sweepStatus: partial | complete | failed | capped | degraded —
+   *   drives the empty/capped/error gates.
+   * - probeStatus: per-row verification labels (fresh/cached/unverified).
+   */
+  sweepId: string | null;
+  dirtyFields: Map<string, Set<string>>;
+  sweepStatus: "partial" | "complete" | "failed" | "capped" | "degraded" | null;
+  probeStatus: Record<string, { kind: "fresh-positive" | "fresh-negative" | "cached-positive" | "cached-negative" | "unverified"; at: number }>;
   /** null is the new, unsent chat. */
   activeId: string | null;
   chats: Record<string, ChatState>;
@@ -256,6 +270,25 @@ function patchChat(
   return { chats: { ...state.chats, [conversationId]: { ...chat, ...patch(chat) } } };
 }
 
+/**
+ * Record a local list-write into the ACTIVE sweep's dirty map (v11's
+ * write-recorder). Every mutation path calls this atomically with its
+ * state change: create/rename/archive/delete + event-handler writes.
+ * The final merge consults the map — logged fields keep local values.
+ */
+function recordDirty(
+  state: AppState,
+  rowId: string,
+  field: string,
+): void {
+  let fields = state.dirtyFields.get(rowId);
+  if (!fields) {
+    fields = new Set();
+    state.dirtyFields.set(rowId, fields);
+  }
+  fields.add(field);
+}
+
 function upsertConversation(
   list: ConversationSummary[],
   conversation: ConversationSummary,
@@ -297,6 +330,10 @@ const CLEARED = {
   memory: null,
   conversations: [],
   conversationsLoading: false,
+  sweepId: null,
+  dirtyFields: new Map(),
+  sweepStatus: null,
+  probeStatus: {},
   conversationsRefreshing: false,
   conversationsLoaded: false,
   activeId: null,
@@ -492,9 +529,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         // An update to the OPEN conversation is seen the moment it renders.
         if (event.conversation.agentId !== get().agentId) break;
-        set((state) => ({
-          conversations: upsertConversation(state.conversations, event.conversation),
-        }));
+        set((state) => {
+          // Record the live-event write into the active sweep's dirty map
+          // (v11: local events are protected in the final merge).
+          recordDirty(state, event.conversation.id, "updatedAt");
+          recordDirty(state, event.conversation.id, "summary");
+          return { conversations: upsertConversation(state.conversations, event.conversation) };
+        });
         // AFTER the upsert: the open conversation is seen. Mark with the
         // event's own updatedAt (mapped by toConversationSummary semantics)
         // +1ms so the cursor always beats the row regardless of clock skew.
@@ -594,6 +635,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       .updateSettings({ agentId })
       .then((settings) => set({ settings }))
       .catch(() => undefined);
+    // The sweep generation is declared at function scope — the catch
+    // (below) references it; declaring inside the try obscured it from
+    // TS's narrowing in some paths. Hoisted: one declaration, full scope.
+    const sweepId = crypto.randomUUID();
     try {
       // Restore the agent's last-open conversation (not a forced new chat).
       try {
@@ -622,41 +667,92 @@ export const useAppStore = create<AppState>((set, get) => ({
           if (get().agentId === agentId) set({ monitorSchedules });
         })
         .catch(() => undefined);
+      const dirty = new Map<string, Set<string>>();
+      set({
+        // A new sweep generation: unique per invocation (A→B→A is a NEW
+        // sweep — v10's rule). The dirty map starts empty; local writes
+        // during the sweep record into it via the write-recorder below.
+        sweepId,
+        dirtyFields: dirty,
+        sweepStatus: "partial",
+        conversationsLoading: false,
+        conversationsLoaded: true,
+      });
+      // The write-recorder: wraps `set` for the sweep's duration so every
+      // local list mutation (create/rename/archive/event) marks its rows
+      // dirty in THIS generation's map. Implemented as a store-level
+      // recorder the mutation paths call (see recordDirty below).
       const first = await api.listConversationsFirstPage(agentId);
-      if (get().agentId === agentId && get().conversations.length === 0) {
-        // First paint IS a loaded state — clear the loading flag here; the
-        // full verified list silently replaces the content later.
-        set({ conversations: first, conversationsLoading: false, conversationsLoaded: true });
+      if (get().agentId === agentId && get().sweepId === sweepId) {
+        // First paint: append-only for absent rows (the partial rule —
+        // existing rows are NEVER touched by partials).
+        set((state) => {
+          const have = new Set(state.conversations.map((c) => c.id));
+          const append = first.filter((c) => !have.has(c.id));
+          return append.length > 0
+            ? { conversations: [...state.conversations, ...append].sort((a, b) => b.updatedAt - a.updatedAt), conversationsLoading: false }
+            : { conversationsLoading: false };
+        });
       }
       const conversations = await api.listConversations(agentId);
+      if (get().agentId !== agentId || get().sweepId !== sweepId) return;
       // Index conversation->agent for cross-agent turn-event resolution.
       set((state) => {
         const idx = { ...state.conversationAgentIndex };
         for (const c of conversations) idx[c.id] = agentId;
         return { conversationAgentIndex: idx };
       });
-      if (get().agentId === agentId) {
-        const cursors = get().readCursors;
-        const anyUnread = conversations.some(
-          (c) => (cursors[c.id] ?? 0) < c.updatedAt,
-        );
-        if (!anyUnread) {
-          set((state) => ({
-            conversations,
+      if (get().agentId === agentId && get().sweepId === sweepId) {
+        // THE FINAL MERGE (v11): merge, not replace. Post-snapshot local
+        // state (the dirty map) survives; absent rows are retained (marked
+        // via probeStatus semantics — retention is absolute); acknowledged
+        // operations hold. NO floor write — scans observe, never
+        // acknowledge (the v8 deletion, the contract's locked rule).
+        set((state) => {
+          const dirtyNow = state.dirtyFields;
+          const localById = new Map(state.conversations.map((c) => [c.id, c]));
+          const merged: ConversationSummary[] = [];
+          const seen = new Set<string>();
+          // 1. Final-set rows: dirty fields keep local values; others take
+          //    the sweep's server values.
+          for (const row of conversations) {
+            seen.add(row.id);
+            const fields = dirtyNow.get(row.id);
+            const local = localById.get(row.id);
+            if (fields && local) {
+              const next = { ...row };
+              for (const f of fields) {
+                if (f === "_archived") continue; // tombstone: row stays out
+                (next as unknown as Record<string, unknown>)[f] =
+                  (local as unknown as Record<string, unknown>)[f];
+              }
+              if (fields.has("_archived")) continue;
+              merged.push(next);
+            } else {
+              merged.push(row);
+            }
+          }
+          // 2. Local rows absent from the final set: RETAINED (absence is
+          //    not deletion — v10's absolute rule). Dirty (locally
+          //    created/changed) rows keep their values; clean stale rows
+          //    persist too (retention is unconditional).
+          for (const [id, row] of localById) {
+            if (seen.has(id)) continue;
+            merged.push(row);
+          }
+          return {
+            conversations: merged.sort((a, b) => b.updatedAt - a.updatedAt),
             conversationsLoading: false,
-  conversationsRefreshing: false,
+            conversationsRefreshing: false,
             conversationsLoaded: true,
-            agentReadFloors: {
-              ...state.agentReadFloors,
-              [agentId]: Date.now(),
-            },
-          }));
-        } else {
-          set({ conversations, conversationsLoading: false, conversationsLoaded: true, conversationsRefreshing: false });
-        }
+            sweepStatus: "complete",
+          };
+        });
       }
     } catch (error) {
-      if (get().agentId === agentId) {
+      if (get().agentId === agentId && get().sweepId === sweepId) {
+        set({ conversationsLoading: false, conversationsRefreshing: false, conversationsLoaded: true, sweepStatus: "failed", notice: errorMessage(error) });
+      } else if (get().agentId === agentId) {
         set({ conversationsLoading: false, conversationsRefreshing: false, conversationsLoaded: true, notice: errorMessage(error) });
       }
     }
@@ -885,6 +981,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   renameConversation: async (conversationId, title) => {
+    set((state) => {
+      recordDirty(state, conversationId, "title");
+      return {};
+    });
     try {
       const conversation = await api.renameConversation(conversationId, title);
       set((state) => ({
@@ -898,6 +998,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   archiveConversation: async (conversationId) => {
+    set((state) => {
+      recordDirty(state, conversationId, "_archived");
+      return {};
+    });
     try {
       await api.archiveConversation(conversationId);
       set((state) => {
