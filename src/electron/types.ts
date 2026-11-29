@@ -367,6 +367,7 @@ export type AppRequests = {
   readMemoryFileAt(agentId: string, path: string, sha: string): string;
   listConversations(agentId: string): ConversationSummary[];
   listConversationsFirstPage(agentId: string): ConversationSummary[];
+  listConversationsImmediate(agentId: string): ConversationSummary[];
   loadHistory(conversationId: string, limit: number): HistoryResult;
   renameConversation(conversationId: string, title: string): ConversationSummary;
   archiveConversation(conversationId: string): void;
