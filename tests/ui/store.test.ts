@@ -64,6 +64,7 @@ function createBridge() {
     listMemoryHistory: vi.fn(),
     readMemoryFileAt: vi.fn(),
     listConversations: vi.fn(async () => [conversation("conv-1")]),
+    listConversationsImmediate: vi.fn(async () => []),
     loadHistory: vi.fn(),
     renameConversation: vi.fn(),
     archiveConversation: vi.fn(),

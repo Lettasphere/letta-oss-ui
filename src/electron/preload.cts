@@ -67,6 +67,7 @@ const METHODS = [
   "readMemoryFileAt",
   "listConversations",
   "listConversationsFirstPage",
+  "listConversationsImmediate",
   "loadHistory",
   "renameConversation",
   "archiveConversation",

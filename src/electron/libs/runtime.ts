@@ -483,6 +483,35 @@ async function enrichDisplayFields(
   }
 }
 
+/**
+ * IMMEDIATE paint: titled rows from one API page, ZERO probing — the
+ * fast-paint path (Harry: "page a few conversations at a time to give
+ * the UI much faster seeming response time"). The titled filter is a
+ * heuristic: it catches most husks (cron shells lack titles) but NOT
+ * all — a titled-but-empty row paints and stays (the retain-by-default
+ * contract: zero-probe rows are marked, never removed).
+ */
+export async function listConversationsImmediate(
+  agentId: string,
+  pageSize = 25,
+): Promise<ConversationSummary[]> {
+  const sdk = await ensureClient();
+  const page = await sdk.conversations.list({ agentId, limit: 100 });
+  return page
+    .filter(
+      (conversation) =>
+        !conversation.archived &&
+        Boolean(
+          conversation.summary ||
+            conversation.last_message_at ||
+            (conversation as { name?: string | null }).name,
+        ),
+    )
+    .slice(0, pageSize)
+    .map(toConversationSummary)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
 export async function listConversationsFirstPage(
   agentId: string,
   pageSize = 25,

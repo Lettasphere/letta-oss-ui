@@ -682,6 +682,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       // local list mutation (create/rename/archive/event) marks its rows
       // dirty in THIS generation's map. Implemented as a store-level
       // recorder the mutation paths call (see recordDirty below).
+      // IMMEDIATE PAINT (the fast path — Harry: "page a few
+      // conversations at a time"): titled rows from one API page, zero
+      // probing. Renders in page-fetch time (~hundreds of ms), not
+      // probe-sweep time (~10s). Retain-by-default: rows paint and stay.
+      try {
+        const immediate = await api.listConversationsImmediate(agentId);
+        if (get().agentId === agentId && get().sweepId === sweepId) {
+          set((state) => {
+            const have = new Set(state.conversations.map((c) => c.id));
+            const append = immediate.filter((c) => !have.has(c.id));
+            return append.length > 0
+              ? { conversations: [...state.conversations, ...append].sort((a, b) => b.updatedAt - a.updatedAt) }
+              : {};
+          });
+        }
+      } catch {
+        // The immediate paint is best-effort — fall through to the probe path.
+      }
       const first = await api.listConversationsFirstPage(agentId);
       if (get().agentId === agentId && get().sweepId === sweepId) {
         // First paint: append-only for absent rows (the partial rule —
@@ -719,14 +737,21 @@ export const useAppStore = create<AppState>((set, get) => ({
             seen.add(row.id);
             const fields = dirtyNow.get(row.id);
             const local = localById.get(row.id);
+            // The tombstone gates FIRST, unconditionally — a row with
+            // _archived NEVER enters the merge, regardless of local-row
+            // presence (Uncia paged-list review blocker 3: the
+            // fields&&local guard let archived rows resurrect after their
+            // local row was removed). Scope: same-sweep archives (this
+            // map is per-generation). A FRESH sweep with a stale server
+            // listing can still re-add the row — documented limitation,
+            // NOT fixed here.
+            if (fields?.has("_archived")) continue;
             if (fields && local) {
               const next = { ...row };
               for (const f of fields) {
-                if (f === "_archived") continue; // tombstone: row stays out
                 (next as unknown as Record<string, unknown>)[f] =
                   (local as unknown as Record<string, unknown>)[f];
               }
-              if (fields.has("_archived")) continue;
               merged.push(next);
             } else {
               merged.push(row);
