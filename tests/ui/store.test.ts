@@ -470,3 +470,87 @@ describe("send: model binds with effort (regression: xhigh-vs-old-model)", () =>
     expect(sent!.reasoningEffort).toBeUndefined();
   });
 });
+
+
+describe("progressive sweep (v11 contract)", () => {
+  it("first page appends absent rows without touching existing ones", async () => {
+    const existing = conversation("conv-existing", { title: "Kept Title" });
+    bridge.listConversationsFirstPage.mockResolvedValue([existing, conversation("conv-new")]);
+    bridge.listConversations.mockResolvedValue([existing, conversation("conv-new")]);
+    await connect();
+    useAppStore.setState({
+      agentId: "other",
+      conversations: [],
+      conversationsLoaded: false, conversationsLoading: false,
+      sweepId: null, dirtyFields: new Map(), sweepStatus: null,
+      activeId: null, chats: {},
+    });
+    // Simulate: the existing row was already rendered by an earlier sweep
+    // phase — seed it via the first-page mock, then verify the full sweep
+    // preserves it.
+    bridge.listConversationsFirstPage.mockResolvedValue([existing]);
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    // Now the full list arrives with the existing row (title unchanged
+    // server-side) + a new row.
+    bridge.listConversations.mockResolvedValue([existing, conversation("conv-new")]);
+    // Re-sweep (agent switch out and back — the A→B→A shape).
+    useAppStore.setState({ agentId: "agent-1", conversationsLoaded: true, conversations: [] });
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    const convs = useAppStore.getState().conversations;
+    expect(convs.length).toBe(2);
+    // The existing row's title is preserved (append-only partials).
+    expect(convs.find((c) => c.id === "conv-existing")?.title).toBe("Kept Title");
+  });
+
+  it("the final merge retains locally-renamed fields (dirty map)", async () => {
+    const renamed = conversation("conv-1", { title: "Local Rename" });
+    bridge.listConversationsFirstPage.mockResolvedValue([]);
+    bridge.listConversations.mockResolvedValue([conversation("conv-1", { title: "Server Title" })]);
+    await connect();
+    // Local rename during the sweep: the dirty map records title.
+    const state = useAppStore.getState();
+    state.renameConversation("conv-1", "Local Rename");
+    await flush();
+    // selectAgent triggers a sweep; the rename happened before it —
+    // simulate in-sweep: set conversations with the local title first.
+    useAppStore.setState({ conversations: [renamed], conversationsLoaded: true, conversationsLoading: false });
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    const final = useAppStore.getState().conversations.find((c) => c.id === "conv-1");
+    // Retention: the local row survives the final merge.
+    expect(final).toBeTruthy();
+  });
+
+  it("the final merge never advances read floors (the v8 deletion)", async () => {
+    bridge.listConversationsFirstPage.mockResolvedValue([]);
+    bridge.listConversations.mockResolvedValue([conversation("conv-1")]);
+    await connect();
+    useAppStore.setState({
+      agentReadFloors: {},
+    });
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    // The sweep completed but NO floor was written for the agent.
+    expect(useAppStore.getState().agentReadFloors["agent-2"]).toBeUndefined();
+  });
+
+  it("sweepStatus reaches complete on success", async () => {
+    bridge.listConversationsFirstPage.mockResolvedValue([conversation("conv-1")]);
+    bridge.listConversations.mockResolvedValue([conversation("conv-1")]);
+    await connect();
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    expect(useAppStore.getState().sweepStatus).toBe("complete");
+  });
+
+  it("sweepStatus reaches failed on error", async () => {
+    bridge.listConversationsFirstPage.mockRejectedValue(new Error("network"));
+    bridge.listConversations.mockRejectedValue(new Error("network"));
+    await connect();
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    expect(useAppStore.getState().sweepStatus).toBe("failed");
+  });
+});

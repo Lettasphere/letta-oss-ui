@@ -274,6 +274,7 @@ export function Sidebar() {
   const rawConversations = useAppStore((state) => state.conversations);
   const pinnedConversations = useAppStore((state) => state.pinnedConversations);
   const readCursors = useAppStore((state) => state.readCursors);
+  const sweepStatus = useAppStore((state) => state.sweepStatus);
   const activeId = useAppStore((state) => state.activeId);
   const markAllRead = useAppStore((state) => state.markAllRead);
   const togglePinnedConversation = useAppStore((state) => state.togglePinnedConversation);
@@ -379,7 +380,17 @@ export function Sidebar() {
           <p className="px-2.5 py-1.5 text-xs text-muted">Loading remaining chats…</p>
         )}
         {agentId && !conversationsLoading && conversationsLoaded && conversations.length === 0 && !query.trim() && (
-          <p className="px-2.5 py-3 text-xs text-muted">No chats yet.</p>
+          <p className="px-2.5 py-3 text-xs text-muted">
+            {sweepStatus === "complete"
+              ? "No chats yet."
+              : sweepStatus === "failed"
+                ? "Couldn't load chats."
+                : sweepStatus === "capped"
+                  ? "Showing the first conversations."
+                  : sweepStatus === "degraded"
+                    ? "Scan stalled — some chats may be missing."
+                    : "Loading chats…"}
+          </p>
         )}
         <div className="flex flex-col gap-0.5">
           {visibleConversations.map((conversation) => (
