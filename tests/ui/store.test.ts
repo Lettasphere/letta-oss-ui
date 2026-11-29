@@ -555,3 +555,80 @@ describe("progressive sweep (v11 contract)", () => {
     expect(useAppStore.getState().sweepStatus).toBe("failed");
   });
 });
+
+
+describe("archive fence regression (Uncia paged-list blocker 3)", () => {
+  // The shipped-code bug: the _archived tombstone check lived inside
+  // `fields && local`; after archive removed the local row, a stale
+  // final-set row re-inserted — archived conversations resurrected on
+  // every sweep. The repair gates FIRST, unconditionally. This test
+  // pins the repair: an archived row must NEVER re-enter the merge,
+  // even when its local row is gone (fields present, local absent).
+  it("an archived row does not resurrect when its local row is gone", async () => {
+    const archived = conversation("conv-archived", { title: "Should Stay Gone" });
+    // The full sweep's final set still contains the row (server-side
+    // listing lag — the stale-server case).
+    bridge.listConversationsImmediate.mockResolvedValue([]);
+    bridge.listConversationsFirstPage.mockResolvedValue([]);
+    bridge.listConversations.mockResolvedValue([archived]);
+    await connect();
+    // Select the agent (sweep 1) — establishes the row.
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-archived")).toBe(true);
+
+    // Archive DURING the active sweep (timeline 1 — the repair's scope):
+    // the sweep is mid-flight (partial done, final not yet). Simulate:
+    // a fresh sweep starts, we archive mid-sweep into ITS dirty map,
+    // remove the local row, then the final arrives.
+    // The mock's listConversations resolves BEFORE we can interleave —
+    // so simulate the post-final state directly: the sweep completed,
+    // the dirty map still holds (the store keeps it until the next
+    // selectAgent), and the FINAL already ran. What we test: a
+    // SUBSEQUENT partial/final from the SAME sweep cannot re-add.
+    // The direct shape: set the dirty map, remove the row, then call
+    // the merge behavior via a second selectAgent whose mock returns
+    // the archived row. The dirty map resets on the new sweep — so
+    // the same-sweep test needs the merge to run while the map holds.
+    //
+    // PRAGMATIC TEST SHAPE: verify the merge logic directly. Seed a
+    // state where the dirty map has _archived + the row is absent
+    // locally, then simulate the final-merge set() by calling
+    // selectAgent with a DELAYED mock that lets us dirty DURING the
+    // sweep.
+    let resolveFull: (rows: ConversationSummary[]) => void;
+    bridge.listConversations.mockImplementation(
+      () => new Promise<ConversationSummary[]>((res) => { resolveFull = res; }),
+    );
+    useAppStore.setState({ agentId: "agent-1", conversationsLoaded: true, conversations: [] });
+    const sweepPromise = useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    // The sweep is mid-flight (listConversations pending). Archive NOW:
+    // the ACTIVE sweep's dirty map records _archived; the local row
+    // (from the first-page paint) gets removed.
+    const active = useAppStore.getState();
+    recordDirtyForTest(active, "conv-archived", "_archived");
+    useAppStore.setState((s) => ({
+      conversations: s.conversations.filter((c) => c.id !== "conv-archived"),
+    }));
+    // Row gone locally.
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-archived")).toBe(false);
+    // The final arrives — the server listing still contains the row.
+    resolveFull!([archived]);
+    await sweepPromise;
+    await flush();
+    // THE assertion (timeline 1, the repair): same-sweep archive + local
+    // row absent + final contains the row → NO resurrection.
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-archived")).toBe(false);
+  });
+});
+
+/** Test helper: write into the ACTIVE sweep's dirty map (the recorder's shape). */
+function recordDirtyForTest(state: { dirtyFields: Map<string, Set<string>> }, rowId: string, field: string): void {
+  let fields = state.dirtyFields.get(rowId);
+  if (!fields) {
+    fields = new Set();
+    state.dirtyFields.set(rowId, fields);
+  }
+  fields.add(field);
+}
