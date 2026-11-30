@@ -459,29 +459,10 @@ async function hasMessages(sdk: Awaited<ReturnType<typeof ensureClient>>, conver
 }
 
 /** In-process memo: display fields recovered via retrieve for rows whose list
- * projection nulled summary+last_message_at (id -> fields). Only probe-PASSING
- * rows land here (the probe proved them real); retrieve() is the only way to
- * get their title/timestamp back for display. Memoized so repeat loads never
- * re-retrieve (kills PR #13's per-refresh N1 tax). */
+ * projection nulled summary+last_message_at (id -> fields). Populated by
+ * verification passes; READ by the instant list (fills gaps, never blocks
+ * and never overrides — Uncia N1, PR #15). */
 const enrichedFields = new Map<string, { summary: string | null; last_message_at: string | null }>();
-
-async function enrichDisplayFields(
-  sdk: Awaited<ReturnType<typeof ensureClient>>,
-  conversationId: string,
-): Promise<void> {
-  if (enrichedFields.has(conversationId)) return;
-  try {
-    const full = await sdk.conversations.retrieve(conversationId);
-    enrichedFields.set(conversationId, {
-      summary: full.summary ?? null,
-      last_message_at: full.last_message_at ?? null,
-    });
-  } catch {
-    // Unenrichable — the row still shows (the probe passed it); it just lacks
-    // a title/timestamp until a later load succeeds. Left unmemoized so the
-    // next load retries.
-  }
-}
 
 /**
  * IMMEDIATE paint: titled rows from one API page, ZERO probing — the
@@ -570,56 +551,29 @@ export async function listConversations(agentId: string): Promise<ConversationSu
   if (capped) {
     console.log("[convlist] pagination cap reached — conversations beyond page 10 are NOT shown");
   }
-  // All non-archived rows are probe candidates. The SDK list projection
-  // intermittently nulls summary+last_message_at for REAL conversations
-  // (observed Nov 16-17; retrieve() returns them), so list-level fields are
-  // not a valid discriminator — the hasMessages probe is the single gate.
-  const candidates = list.filter((conversation) => !conversation.archived);
-  // Probe husk-status concurrently (10 at a time) — 447 sequential probes
-  // took minutes; batched concurrency brings first load to ~30s, and the
-  // memo makes every subsequent load instant.
-  const verdicts = await Promise.all(
-    candidates.map((_, index, all) => {
-      // Stagger: probe in waves of 10 via micro-chunking
-      const chunk = Math.floor(index / 10);
-      return new Promise<boolean>((resolve) => {
-        setTimeout(() => {
-          void hasMessages(sdk, all[index].id).then(resolve);
-        }, chunk * 150);
-      });
-    }),
-  );
-  const kept: typeof list = [];
-  for (let i = 0; i < candidates.length; i++) {
-    if (verdicts[i]) kept.push(candidates[i]);
-  }
-  // Rows that PASSED the probe but show null summary AND null last_message_at
-  // in the list projection are real conversations missing display fields —
-  // retrieve() fills title/last_message_at for display only (the probe already
-  // decided inclusion). Memoized, so each such row is retrieved once ever.
-  const needsDisplayFields = kept.filter(
-    (conversation) => !conversation.summary && !conversation.last_message_at,
-  );
-  await Promise.all(
-    needsDisplayFields.map((conversation) => enrichDisplayFields(sdk, conversation.id)),
-  );
-  // Merge the memoized display fields into each row before projection.
-  const result = kept
+  // INSTANT LIST (Harry, Nov 30: "10 seconds later, it loads the rest" —
+  // the probe sweep WAS the 10s): return the raw paged list immediately.
+  // NO husk probing, NO enrichment blocking display. Husks (zero-message
+  // shells) render as "New chat"-style rows — the retain-by-default trade
+  // Harry accepted ("go with optimal"). The hasMessages/enrich machinery
+  // stays for callers that need verification (getAgentLayout-adjacent
+  // future work); the DISPLAY path never waits on it again.
+  return list
+    .filter((conversation) => !conversation.archived)
     .map((conversation) => {
       const extra = enrichedFields.get(conversation.id);
-      if (!extra) return conversation;
-      // Memo fills gaps, never overrides: list-present values win over the
-      // memoized null-day enrichment (rename-after-enrichment would else
-      // show the stale title until process restart). (Uncia N1, PR #15.)
-      return {
-        ...conversation,
-        summary: conversation.summary ?? extra.summary,
-        last_message_at: conversation.last_message_at ?? extra.last_message_at,
-      };
+      // Memo fills gaps, never overrides (Uncia N1, PR #15) — enrichment
+      // accumulated by EARLIER sweeps still helps, it just never blocks.
+      const merged = extra
+        ? {
+            ...conversation,
+            summary: conversation.summary ?? extra.summary,
+            last_message_at: conversation.last_message_at ?? extra.last_message_at,
+          }
+        : conversation;
+      return toConversationSummary(merged);
     })
-    .map(toConversationSummary)
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  return result;
 }
 
 export async function renameConversation(
