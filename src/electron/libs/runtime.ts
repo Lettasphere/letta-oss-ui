@@ -435,29 +435,6 @@ function titleFrom(text: string): string {
   return line.length > TITLE_MAX_CHARS ? `${line.slice(0, TITLE_MAX_CHARS - 1).trimEnd()}...` : line;
 }
 
-/** In-process memo: conversation ids already husk-checked (id -> true=real, false=husk).
- * listMessages(limit 1) is the only reliable discriminator (husk=0 rows, real≥1;
- * list-level fields are projection-unreliable). Memoized so the per-refresh cost
- * is zero for previously-checked conversations. */
-const huskChecked = new Map<string, boolean>();
-
-async function hasMessages(sdk: Awaited<ReturnType<typeof ensureClient>>, conversationId: string): Promise<boolean> {
-  const memo = huskChecked.get(conversationId);
-  if (memo !== undefined) return memo;
-  try {
-    const page = (await sdk.conversations.listMessages(conversationId, { limit: 1 })) as unknown as {
-      messages?: unknown[];
-    };
-    const verdict = (page.messages?.length ?? 0) > 0;
-    huskChecked.set(conversationId, verdict);
-    return verdict;
-  } catch {
-    // Unprobeable — treat as real (fail open; the official client's behavior
-    // on unreachable rows is unknown, showing beats hiding on error).
-    return true;
-  }
-}
-
 /** In-process memo: display fields recovered via retrieve for rows whose list
  * projection nulled summary+last_message_at (id -> fields). Populated by
  * verification passes; READ by the instant list (fills gaps, never blocks
@@ -497,32 +474,23 @@ export async function listConversationsFirstPage(
   agentId: string,
   pageSize = 25,
 ): Promise<ConversationSummary[]> {
-  // Fast first paint WITHOUT husk flash: over-fetch 100, drop archived and
-  // title-less rows (husks render as "New chat"), then PROBE the first
-  // batch concurrently — verified rows in ~2s. The title filter alone let
-  // named cron shells through; the probe alone was too slow; both = right.
+  // First page: titled rows, NO PROBING (the PR #34 ruling extended —
+  // Harry's Nov 30 report: "list still slow" even after the instant list;
+  // the remaining wall was THIS path's 50-candidate probe sweep, the same
+  // 10s class). The probe gate is gone from EVERY display path; husks
+  // render per the retain-by-default ruling.
   const sdk = await ensureClient();
   const page = await sdk.conversations.list({ agentId, limit: 100 });
-  const titled = page.filter(
-    (conversation) =>
-      !conversation.archived &&
-      Boolean(conversation.summary || conversation.last_message_at || (conversation as { name?: string | null }).name),
-  );
-  // Probe up to 2x pageSize candidates concurrently (10-wide) — enough
-  // survive husks to fill the page.
-  const candidates = titled.slice(0, pageSize * 2);
-  const verdicts = await Promise.all(
-    candidates.map((_, index) => {
-      const chunk = Math.floor(index / 10);
-      return new Promise<boolean>((resolve) => {
-        setTimeout(() => {
-          void hasMessages(sdk, candidates[index]!.id).then(resolve, () => resolve(false));
-        }, chunk * 150);
-      });
-    }),
-  );
-  return candidates
-    .filter((_, i) => verdicts[i])
+  return page
+    .filter(
+      (conversation) =>
+        !conversation.archived &&
+        Boolean(
+          conversation.summary ||
+            conversation.last_message_at ||
+            (conversation as { name?: string | null }).name,
+        ),
+    )
     .slice(0, pageSize)
     .map(toConversationSummary)
     .sort((a, b) => b.updatedAt - a.updatedAt);
