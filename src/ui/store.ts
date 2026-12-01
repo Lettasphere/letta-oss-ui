@@ -514,6 +514,22 @@ export const useAppStore = create<AppState>((set, get) => ({
           })),
         );
         break;
+      case "conversations.partial": {
+        // Progressive page arrival (Harry Nov 30: sequential page fetches
+        // were the last slow-load wall — each 100-row batch renders as its
+        // round-trip lands). The v11 partial rule: append absent rows ONLY;
+        // existing rows are never touched.
+        if (event.agentId === get().agentId) {
+          set((state) => {
+            const have = new Set(state.conversations.map((c) => c.id));
+            const append = event.rows.filter((c) => !have.has(c.id));
+            return append.length > 0
+              ? { conversations: [...state.conversations, ...append].sort((a, b) => b.updatedAt - a.updatedAt) }
+              : {};
+          });
+        }
+        break;
+      }
       case "conversation.updated": {
         // ANY agent's activity bumps its freshness — the unselected-unread
         // dot derives from this live (the 30s poll only covers cron fires
@@ -712,7 +728,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             : { conversationsLoading: false };
         });
       }
-      const conversations = await api.listConversations(agentId);
+      const conversations = await api.listConversationsPaged({ agentId });
       if (get().agentId !== agentId || get().sweepId !== sweepId) return;
       // Index conversation->agent for cross-agent turn-event resolution.
       set((state) => {

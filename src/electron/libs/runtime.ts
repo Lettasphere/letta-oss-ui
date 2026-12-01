@@ -496,10 +496,24 @@ export async function listConversationsFirstPage(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export async function listConversations(agentId: string): Promise<ConversationSummary[]> {
+export async function listConversationsPaged(
+  agentId: string,
+  onPartial: (page: ConversationSummary[]) => void,
+): Promise<ConversationSummary[]> {
+  return listConversations(agentId, onPartial);
+}
+
+export async function listConversations(
+  agentId: string,
+  onPartial?: (page: ConversationSummary[]) => void,
+): Promise<ConversationSummary[]> {
   const sdk = await ensureClient();
   // Fetch ALL pages: the agent's conversation count can far exceed one page
   // (443 here, ~400 cron husks), and real conversations sit beyond page 1.
+  // Each page is emitted via onPartial AS IT ARRIVES (Harry Nov 30: "loads a
+  // few conversations up front, then takes a while to load the rest" — the
+  // sequential page fetches were the remaining wall; progressive page commits
+  // render each 100-row batch the moment its round-trip completes).
   const list = [];
   let after: string | undefined;
   let capped = false;
@@ -510,6 +524,24 @@ export async function listConversations(agentId: string): Promise<ConversationSu
       ...(after ? { after } : {}),
     });
     list.push(...batch);
+    if (onPartial) {
+      onPartial(
+        batch
+          .filter((conversation) => !conversation.archived)
+          .map((conversation) => {
+            const extra = enrichedFields.get(conversation.id);
+            const merged = extra
+              ? {
+                  ...conversation,
+                  summary: conversation.summary ?? extra.summary,
+                  last_message_at: conversation.last_message_at ?? extra.last_message_at,
+                }
+              : conversation;
+            return toConversationSummary(merged);
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+      );
+    }
     if (batch.length < 100) break;
     // A full 10th page means the loop exits with conversations still unfetched
     // — silent truncation is the bug class that hides them, so say so loudly.

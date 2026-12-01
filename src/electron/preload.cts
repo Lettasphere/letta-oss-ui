@@ -68,6 +68,7 @@ const METHODS = [
   "listConversations",
   "listConversationsFirstPage",
   "listConversationsImmediate",
+  "listConversationsPaged",
   "loadHistory",
   "renameConversation",
   "archiveConversation",
