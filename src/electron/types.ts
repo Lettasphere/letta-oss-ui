@@ -158,6 +158,14 @@ export type ConversationSummary = {
   updatedAt: number;
   model: string | null;
   cwd: string | null;
+  /**
+   * True when the server row shows a last message. Empty (no-message)
+   * conversations sink to the list's bottom — chat.letta.com's behavior
+   * (Harry, Dec 2). SORTING only, never filtering: the list projection
+   * intermittently nulls last_message_at for real rows (Nov 16 finding),
+   * so a real row can sink once and self-correct on the next sweep.
+   */
+  hasMessages: boolean;
 };
 
 export type ChatTextRow = {

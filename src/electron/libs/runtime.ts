@@ -425,6 +425,9 @@ function toConversationSummary(conversation: LettaConversation): ConversationSum
       timestamp(conversation.created_at),
     model: conversation.model ?? null,
     cwd: getConversationCwd(conversation.id),
+    // Empty-sink signal (Harry, Dec 2: "chat.letta.com takes conversations
+    // with no messages and sends them to the bottom"). Sorting only.
+    hasMessages: conversation.last_message_at != null,
   };
   conversations.set(summary.id, summary);
   return summary;
@@ -467,7 +470,7 @@ export async function listConversationsImmediate(
     )
     .slice(0, pageSize)
     .map(toConversationSummary)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt));
 }
 
 export async function listConversationsFirstPage(
@@ -493,7 +496,7 @@ export async function listConversationsFirstPage(
     )
     .slice(0, pageSize)
     .map(toConversationSummary)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt));
 }
 
 export async function listConversationsPaged(
@@ -539,7 +542,7 @@ export async function listConversations(
               : conversation;
             return toConversationSummary(merged);
           })
-          .sort((a, b) => b.updatedAt - a.updatedAt),
+          .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt)),
       );
     }
     if (batch.length < 100) break;
@@ -573,7 +576,7 @@ export async function listConversations(
         : conversation;
       return toConversationSummary(merged);
     })
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt));
 }
 
 export async function renameConversation(

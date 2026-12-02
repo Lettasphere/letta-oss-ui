@@ -34,6 +34,7 @@ const conversation = (id: string, extra: Partial<ConversationSummary> = {}): Con
   updatedAt: 1,
   model: null,
   cwd: null,
+  hasMessages: true,
   ...extra,
 });
 
