@@ -378,6 +378,7 @@ export type AppRequests = {
   loadHistory(conversationId: string, limit: number): HistoryResult;
   renameConversation(conversationId: string, title: string): ConversationSummary;
   archiveConversation(conversationId: string): void;
+  deleteConversation(input: { conversationId: string }): Promise<void>;
   sendMessage(input: SendMessageInput): ConversationSummary;
   stopTurn(conversationId: string): void;
   respondApproval(conversationId: string, requestId: string, decision: ApprovalDecision): void;

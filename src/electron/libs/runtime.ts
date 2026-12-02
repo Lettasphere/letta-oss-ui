@@ -586,6 +586,22 @@ export async function renameConversation(
   );
 }
 
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const sdk = await ensureClient();
+  await stopTurn(conversationId);
+  // The agent-sdk's typed ConversationsClient lacks delete, but the REST
+  // route exists (server DELETE /v1/conversations/{id} — verified) and the
+  // underlying APIClient carries it (backend.d.ts:
+  // ReturnType<APIClient["conversations"]["delete"]>). Typed cast at this
+  // single boundary; the server is the authority on the response.
+  const rest = (sdk as unknown as {
+    conversations: { delete(id: string): Promise<unknown> };
+  }).conversations;
+  await rest.delete(conversationId);
+  conversations.delete(conversationId);
+  forgetConversation(conversationId);
+}
+
 export async function archiveConversation(conversationId: string): Promise<void> {
   const sdk = await ensureClient();
   await stopTurn(conversationId);

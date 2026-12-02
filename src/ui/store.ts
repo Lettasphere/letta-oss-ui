@@ -211,6 +211,7 @@ type AppState = {
   stop: () => void;
   respondApproval: (requestId: string, decision: ApprovalDecision) => void;
   renameConversation: (conversationId: string, title: string) => Promise<void>;
+  deleteConversation: (conversationId: string) => Promise<void>;
   archiveConversation: (conversationId: string) => Promise<void>;
   saveSettings: (update: SettingsUpdate) => Promise<void>;
   loadProviders: () => Promise<void>;
@@ -1033,6 +1034,24 @@ export const useAppStore = create<AppState>((set, get) => ({
           item.id === conversationId ? { ...item, title: conversation.title } : item,
         ),
       }));
+    } catch (error) {
+      set({ notice: errorMessage(error) });
+    }
+  },
+
+  deleteConversation: async (conversationId) => {
+    // Deletion is irreversible — the menu confirms BEFORE calling here.
+    try {
+      await api.deleteConversation({ conversationId });
+      set((state) => {
+        const chats = { ...state.chats };
+        delete chats[conversationId];
+        return {
+          chats,
+          conversations: state.conversations.filter((item) => item.id !== conversationId),
+          activeId: state.activeId === conversationId ? null : state.activeId,
+        };
+      });
     } catch (error) {
       set({ notice: errorMessage(error) });
     }

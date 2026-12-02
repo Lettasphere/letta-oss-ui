@@ -72,6 +72,7 @@ function createBridge() {
     loadHistory: vi.fn(),
     renameConversation: vi.fn(),
     archiveConversation: vi.fn(),
+    deleteConversation: vi.fn(),
     sendMessage: vi.fn(),
     stopTurn: vi.fn(),
     respondApproval: vi.fn(),

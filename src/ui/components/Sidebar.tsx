@@ -91,6 +91,7 @@ function ConversationItem({
   const waiting = useAppStore((state) => (state.chats[conversation.id]?.approvals.length ?? 0) > 0);
   const openChat = useAppStore((state) => state.openChat);
   const archiveConversation = useAppStore((state) => state.archiveConversation);
+  const deleteConversation = useAppStore((state) => state.deleteConversation);
 
   return (
     <div
@@ -153,6 +154,20 @@ function ConversationItem({
               onSelect={() => void archiveConversation(conversation.id)}
             >
               Archive
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className={`${menuItem} text-error`}
+              onSelect={() => {
+                if (
+                  window.confirm(
+                    `Delete this conversation permanently? This cannot be undone.`,
+                  )
+                ) {
+                  void deleteConversation(conversation.id);
+                }
+              }}
+            >
+              Delete…
             </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
