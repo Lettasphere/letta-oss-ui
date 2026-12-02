@@ -587,17 +587,24 @@ export async function renameConversation(
 }
 
 export async function deleteConversation(conversationId: string): Promise<void> {
-  const sdk = await ensureClient();
   await stopTurn(conversationId);
-  // The agent-sdk's typed ConversationsClient lacks delete, but the REST
-  // route exists (server DELETE /v1/conversations/{id} — verified) and the
-  // underlying APIClient carries it (backend.d.ts:
-  // ReturnType<APIClient["conversations"]["delete"]>). Typed cast at this
-  // single boundary; the server is the authority on the response.
-  const rest = (sdk as unknown as {
-    conversations: { delete(id: string): Promise<unknown> };
-  }).conversations;
-  await rest.delete(conversationId);
+  // The SDK's ConversationsClient (management transport) exposes no delete
+  // (verified: createConversationsClient's returned surface). The REST route
+  // EXISTS on the server (404-not-405 on a nonexistent id, verified live).
+  // Raw fetch against the API base URL — the same credentials/connection
+  // the SDK itself uses (getConnectionConfig: apiBaseUrl + apiKey).
+  const config = getConnectionConfig();
+  const base = (config.apiBaseUrl ?? "https://api.letta.com").replace(/\/$/, "");
+  const response = await fetch(`${base}/v1/conversations/${conversationId}`, {
+    method: "DELETE",
+    headers: {
+      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+      ...(config.serverToken ? { "X-App-Server-Token": config.serverToken } : {}),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`Delete failed: ${response.status} ${response.statusText}`);
+  }
   conversations.delete(conversationId);
   forgetConversation(conversationId);
 }
