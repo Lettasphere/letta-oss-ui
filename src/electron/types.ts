@@ -233,6 +233,11 @@ export type AppEvent =
   | { type: "approval.requested"; conversationId: string; agentId?: string; request: ApprovalRequest }
   | { type: "approval.resolved"; conversationId: string; requestId: string }
   | { type: "conversation.updated"; conversation: ConversationSummary }
+  /** Progressive list load: a page of conversation rows arrived (the sweep
+   * appends them per the v11 partial rule — append-only, never touching
+   * existing rows). Harry Nov 30: sequential page fetches were the remaining
+   * slow-load wall; per-page events render each batch as its round-trip lands. */
+  | { type: "conversations.partial"; agentId: string; rows: ConversationSummary[] }
   | { type: "update.state"; snapshot: UpdateSnapshot }
   | { type: "menu"; command: "new-chat" | "settings" };
 
@@ -366,6 +371,8 @@ export type AppRequests = {
   listMemoryHistory(agentId: string, path: string): MemoryCommit[];
   readMemoryFileAt(agentId: string, path: string, sha: string): string;
   listConversations(agentId: string): ConversationSummary[];
+  /** Progressive variant: emits conversations.partial events per page, returns the full list. */
+  listConversationsPaged(input: { agentId: string }): ConversationSummary[];
   listConversationsFirstPage(agentId: string): ConversationSummary[];
   listConversationsImmediate(agentId: string): ConversationSummary[];
   loadHistory(conversationId: string, limit: number): HistoryResult;

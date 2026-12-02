@@ -65,6 +65,10 @@ function createBridge() {
     readMemoryFileAt: vi.fn(),
     listConversations: vi.fn(async () => [conversation("conv-1")]),
     listConversationsImmediate: vi.fn(async () => []),
+    listConversationsPaged: vi.fn(async (input: { agentId: string }) => {
+      void input;
+      return [];
+    }),
     loadHistory: vi.fn(),
     renameConversation: vi.fn(),
     archiveConversation: vi.fn(),
@@ -148,6 +152,11 @@ async function connect() {
 
 beforeEach(async () => {
   bridge = createBridge();
+  // Progressive variant delegates to the same list mock (tests control both via listConversations).
+  bridge.listConversationsPaged.mockImplementation(
+    async (input: { agentId: string }) =>
+      (bridge.listConversations as unknown as (i: { agentId: string }) => Promise<never[]>)(input),
+  );
   vi.stubGlobal("window", { bridge });
   vi.stubGlobal("crypto", { randomUUID: () => "otid-1" });
   // The store reads the bridge when its module loads, so load it fresh.

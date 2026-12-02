@@ -9,6 +9,7 @@ import {
   getConnection,
   listAgents,
   listConversations,
+  listConversationsPaged,
   listConversationsFirstPage,
   listConversationsImmediate,
   loadHistory,
@@ -273,6 +274,10 @@ const handlers: Handlers = {
   listMemoryHistory,
   readMemoryFileAt,
   listConversations,
+  listConversationsPaged: (input) =>
+    listConversationsPaged(input.agentId, (rows) =>
+      broadcast({ type: "conversations.partial", agentId: input.agentId, rows }),
+    ),
   listConversationsFirstPage,
   listConversationsImmediate,
   loadHistory,
