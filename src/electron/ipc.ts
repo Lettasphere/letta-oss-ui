@@ -3,6 +3,7 @@ import type { AppEvent, AppRequests } from "./types.js";
 import {
   applyPermissionMode,
   archiveConversation,
+  deleteConversation,
   createAgent,
   deleteAgent,
   getAgent,
@@ -283,6 +284,7 @@ const handlers: Handlers = {
   loadHistory,
   renameConversation,
   archiveConversation,
+  deleteConversation: (input) => deleteConversation(input.conversationId),
   sendMessage,
   stopTurn,
   respondApproval,

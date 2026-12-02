@@ -425,6 +425,9 @@ function toConversationSummary(conversation: LettaConversation): ConversationSum
       timestamp(conversation.created_at),
     model: conversation.model ?? null,
     cwd: getConversationCwd(conversation.id),
+    // Empty-sink signal (Harry, Dec 2: "chat.letta.com takes conversations
+    // with no messages and sends them to the bottom"). Sorting only.
+    hasMessages: conversation.last_message_at != null,
   };
   conversations.set(summary.id, summary);
   return summary;
@@ -467,7 +470,7 @@ export async function listConversationsImmediate(
     )
     .slice(0, pageSize)
     .map(toConversationSummary)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt));
 }
 
 export async function listConversationsFirstPage(
@@ -493,7 +496,7 @@ export async function listConversationsFirstPage(
     )
     .slice(0, pageSize)
     .map(toConversationSummary)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt));
 }
 
 export async function listConversationsPaged(
@@ -539,7 +542,7 @@ export async function listConversations(
               : conversation;
             return toConversationSummary(merged);
           })
-          .sort((a, b) => b.updatedAt - a.updatedAt),
+          .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt)),
       );
     }
     if (batch.length < 100) break;
@@ -573,7 +576,7 @@ export async function listConversations(
         : conversation;
       return toConversationSummary(merged);
     })
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.hasMessages !== b.hasMessages ? (a.hasMessages ? -1 : 1) : b.updatedAt - a.updatedAt));
 }
 
 export async function renameConversation(
@@ -584,6 +587,29 @@ export async function renameConversation(
   return toConversationSummary(
     await sdk.conversations.update(conversationId, { summary: title.trim() }),
   );
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await stopTurn(conversationId);
+  // The SDK's ConversationsClient (management transport) exposes no delete
+  // (verified: createConversationsClient's returned surface). The REST route
+  // EXISTS on the server (404-not-405 on a nonexistent id, verified live).
+  // Raw fetch against the API base URL — the same credentials/connection
+  // the SDK itself uses (getConnectionConfig: apiBaseUrl + apiKey).
+  const config = getConnectionConfig();
+  const base = (config.apiBaseUrl ?? "https://api.letta.com").replace(/\/$/, "");
+  const response = await fetch(`${base}/v1/conversations/${conversationId}`, {
+    method: "DELETE",
+    headers: {
+      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+      ...(config.serverToken ? { "X-App-Server-Token": config.serverToken } : {}),
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`Delete failed: ${response.status} ${response.statusText}`);
+  }
+  conversations.delete(conversationId);
+  forgetConversation(conversationId);
 }
 
 export async function archiveConversation(conversationId: string): Promise<void> {

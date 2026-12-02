@@ -34,6 +34,7 @@ const conversation = (id: string, extra: Partial<ConversationSummary> = {}): Con
   updatedAt: 1,
   model: null,
   cwd: null,
+  hasMessages: true,
   ...extra,
 });
 
@@ -72,6 +73,7 @@ function createBridge() {
     loadHistory: vi.fn(),
     renameConversation: vi.fn(),
     archiveConversation: vi.fn(),
+    deleteConversation: vi.fn(),
     sendMessage: vi.fn(),
     stopTurn: vi.fn(),
     respondApproval: vi.fn(),

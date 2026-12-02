@@ -211,6 +211,7 @@ type AppState = {
   stop: () => void;
   respondApproval: (requestId: string, decision: ApprovalDecision) => void;
   renameConversation: (conversationId: string, title: string) => Promise<void>;
+  deleteConversation: (conversationId: string) => Promise<void>;
   archiveConversation: (conversationId: string) => Promise<void>;
   saveSettings: (update: SettingsUpdate) => Promise<void>;
   loadProviders: () => Promise<void>;
@@ -276,6 +277,18 @@ function patchChat(
  * state change: create/rename/archive/delete + event-handler writes.
  * The final merge consults the map — logged fields keep local values.
  */
+/**
+ * The list comparator: pinned (Sidebar's own concern), then CONVERSING rows
+ * by updatedAt desc, then EMPTY rows by updatedAt desc (chat.letta.com's
+ * behavior — Harry, Dec 2: "conversations with no messages go to the
+ * bottom"). Sorting only; empty rows stay visible (the retain-by-default
+ * contract).
+ */
+function compareConversations(a: ConversationSummary, b: ConversationSummary): number {
+  if (a.hasMessages !== b.hasMessages) return a.hasMessages ? -1 : 1;
+  return b.updatedAt - a.updatedAt;
+}
+
 function recordDirty(
   state: AppState,
   rowId: string,
@@ -524,7 +537,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             const have = new Set(state.conversations.map((c) => c.id));
             const append = event.rows.filter((c) => !have.has(c.id));
             return append.length > 0
-              ? { conversations: [...state.conversations, ...append].sort((a, b) => b.updatedAt - a.updatedAt) }
+              ? { conversations: [...state.conversations, ...append].sort(compareConversations) }
               : {};
           });
         }
@@ -709,7 +722,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             const have = new Set(state.conversations.map((c) => c.id));
             const append = immediate.filter((c) => !have.has(c.id));
             return append.length > 0
-              ? { conversations: [...state.conversations, ...append].sort((a, b) => b.updatedAt - a.updatedAt) }
+              ? { conversations: [...state.conversations, ...append].sort(compareConversations) }
               : {};
           });
         }
@@ -724,7 +737,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           const have = new Set(state.conversations.map((c) => c.id));
           const append = first.filter((c) => !have.has(c.id));
           return append.length > 0
-            ? { conversations: [...state.conversations, ...append].sort((a, b) => b.updatedAt - a.updatedAt), conversationsLoading: false }
+            ? { conversations: [...state.conversations, ...append].sort(compareConversations), conversationsLoading: false }
             : { conversationsLoading: false };
         });
       }
@@ -782,7 +795,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             merged.push(row);
           }
           return {
-            conversations: merged.sort((a, b) => b.updatedAt - a.updatedAt),
+            conversations: merged.sort(compareConversations),
             conversationsLoading: false,
             conversationsRefreshing: false,
             conversationsLoaded: true,
@@ -1033,6 +1046,24 @@ export const useAppStore = create<AppState>((set, get) => ({
           item.id === conversationId ? { ...item, title: conversation.title } : item,
         ),
       }));
+    } catch (error) {
+      set({ notice: errorMessage(error) });
+    }
+  },
+
+  deleteConversation: async (conversationId) => {
+    // Deletion is irreversible — the menu confirms BEFORE calling here.
+    try {
+      await api.deleteConversation({ conversationId });
+      set((state) => {
+        const chats = { ...state.chats };
+        delete chats[conversationId];
+        return {
+          chats,
+          conversations: state.conversations.filter((item) => item.id !== conversationId),
+          activeId: state.activeId === conversationId ? null : state.activeId,
+        };
+      });
     } catch (error) {
       set({ notice: errorMessage(error) });
     }

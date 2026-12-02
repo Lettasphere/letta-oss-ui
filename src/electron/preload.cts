@@ -72,6 +72,7 @@ const METHODS = [
   "loadHistory",
   "renameConversation",
   "archiveConversation",
+  "deleteConversation",
   "sendMessage",
   "stopTurn",
   "respondApproval",
