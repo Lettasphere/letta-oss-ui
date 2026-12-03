@@ -29,6 +29,8 @@ export type AppSettings = {
   lastConversationByAgent: Record<string, string>;
   recentCwds: string[];
   defaultCwd: string;
+  /** The user-side cloud-sandbox gate (default true). */
+  allowCloudSandbox?: boolean;
 };
 
 export type SettingsUpdate = {
@@ -333,6 +335,8 @@ export type AppRequests = {
   setOsNotifications(input: { enabled: boolean }): boolean;
   getSuppressUpdateBanner(): boolean;
   setSuppressUpdateBanner(input: { enabled: boolean }): boolean;
+  getAllowCloudSandbox(): boolean;
+  setAllowCloudSandbox(input: { enabled: boolean }): boolean;
   getDefaultDirectory(input: {
     selector: import("@letta-ai/letta-agent-sdk").ComputerSelector | null;
   }): string;

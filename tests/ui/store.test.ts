@@ -74,6 +74,8 @@ function createBridge() {
     renameConversation: vi.fn(),
     archiveConversation: vi.fn(),
     deleteConversation: vi.fn(),
+    getAllowCloudSandbox: vi.fn(async () => true),
+    setAllowCloudSandbox: vi.fn(async () => true),
     sendMessage: vi.fn(),
     stopTurn: vi.fn(),
     respondApproval: vi.fn(),
