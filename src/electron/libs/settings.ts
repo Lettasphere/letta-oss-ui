@@ -234,6 +234,7 @@ export function getSettings(): AppSettings {
     lastConversationByAgent: stored.lastConversationByAgent ?? {},
     recentCwds: stored.recentCwds ?? [],
     defaultCwd: homedir(),
+    allowCloudSandbox: stored.allowCloudSandbox ?? true,
   };
 }
 
