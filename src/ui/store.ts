@@ -969,6 +969,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const pickedEnv =
       key in state.envOverrides ? state.envOverrides[key] : undefined;
+      // The sandbox gate (Harry Dec 2): disallowed + the pick is sandbox
+      // (null) or unset (default = managed sandbox) → block before the
+      // session boots. A picked COMPUTER is always allowed.
+      if (get().settings?.allowCloudSandbox === false && (pickedEnv === null || pickedEnv === undefined)) {
+        set({ notice: "Cloud sandbox is turned off in Settings — pick a machine target for this conversation, or re-enable the sandbox." });
+        return;
+      }
       const conversation = await api.sendMessage({
         agentId,
         conversationId: activeId,

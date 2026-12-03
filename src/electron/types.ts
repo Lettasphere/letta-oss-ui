@@ -29,6 +29,8 @@ export type AppSettings = {
   lastConversationByAgent: Record<string, string>;
   recentCwds: string[];
   defaultCwd: string;
+  /** The user-side cloud-sandbox gate (default true). */
+  allowCloudSandbox?: boolean;
 };
 
 export type SettingsUpdate = {
