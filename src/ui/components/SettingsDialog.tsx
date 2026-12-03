@@ -78,6 +78,10 @@ function SettingsForm({ settings, onClose }: { settings: AppSettings; onClose: (
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [serverToken, setServerToken] = useState("");
   const [savedConnections, setSavedConnections] = useState<SavedConnection[]>([]);
+  const [allowSandbox, setAllowSandbox] = useState(true);
+  useEffect(() => {
+    void window.bridge.getAllowCloudSandbox().then(setAllowSandbox).catch(() => undefined);
+  }, []);
   const [saveName, setSaveName] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -213,6 +217,31 @@ function SettingsForm({ settings, onClose }: { settings: AppSettings; onClose: (
           </label>
         ))}
       </fieldset>
+
+      {backend === "cloud" && (
+        <fieldset className="grid gap-2">
+          <legend className="mb-1 text-xs font-medium text-ink-700">Cloud sandbox</legend>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1 accent-[var(--color-accent)]"
+              checked={allowSandbox}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setAllowSandbox(next);
+                void window.bridge.setAllowCloudSandbox({ enabled: next }).catch(() => undefined);
+              }}
+            />
+            <span>
+              <span className="block text-sm font-medium text-ink-900">Allow cloud sandbox sessions</span>
+              <span className="block text-xs text-muted">
+                Used for folder browsing when no machine target is picked. Turn off to block
+                sandbox creation entirely (orgs with cloud computers disabled).
+              </span>
+            </span>
+          </label>
+        </fieldset>
+      )}
 
       {savedConnections.length > 0 && (
         <fieldset className="grid gap-2">

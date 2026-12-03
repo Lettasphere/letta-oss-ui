@@ -157,6 +157,15 @@ type RawClient = {
   ) => Promise<{ success?: boolean; folders?: string[]; error?: string }>;
 };
 
+// SANDBOX BOOT INVARIANTS (Uncia #37 R1 — untracked until now; the PR #29
+// flight-leak class): (1) sandboxBoot is ASSIGNED only when null (the guard
+// returns on non-null) — two boots never overlap; (2) the finally belongs to
+// the CALLER whose await settled — the slot clears only after THAT boot
+// settled, and a shared caller awaiting the same promise settles with it;
+// (3) failure paths clear sandboxSession (the session), never sandboxBoot
+// (the slot) — the slot's finally is the only slot-null. One refactor away
+// from breaking silently if any of these moves.
+//
 // Single-flight + fail-fast cache for sandbox boot (Harry's Dec 2 bug report:
 // the SDK's session-orphan bug — each initialize() failure leaves a permanent
 // empty conversation server-side, and the caller's retry loop multiplied them
@@ -185,6 +194,15 @@ async function sandboxTransport(): Promise<RawClient> {
   if (sandboxBoot) return sandboxBoot;
   sandboxBoot = (async () => {
     const stored = load();
+    // The user-side sandbox gate (Harry, Dec 2): disallow = fail fast
+    // client-side, BEFORE createSession — the SDK orphan-bug amplifier
+    // never fires. The org-level block (CLOUD_SANDBOX_DISABLED) remains
+    // the server's authority; this is the personal preference layer.
+    if (stored.allowCloudSandbox === false) {
+      throw new Error(
+        "Cloud sandbox is turned off in Settings — pick a machine target for folder browsing.",
+      );
+    }
     const agentId = stored.agentIds?.cloud ?? stored.agentIds?.local ?? "";
     if (!agentId) throw new Error("Select an agent before browsing folders.");
     const session = client().createSession(agentId, {
@@ -211,9 +229,11 @@ async function sandboxTransport(): Promise<RawClient> {
     const transport = ((session as { controller?: { client?: RawClient } }).controller ?? {})
       .client;
     if (!transport) {
-      // Transport-missing after successful initialize: treat as failure
-      // (the session object is NOT cached — the assign happened above only
-      // on the success path, so nothing to poison; but record fail-fast).
+      // Transport-missing after successful initialize: the SDK holds an
+      // initialized-but-untransported session whose server-side conversation
+      // is an orphan of the same species this PR fights — best-effort close
+      // (the same optional surface PR #29's finishTurn already assumes).
+      void (session as unknown as { close?: () => Promise<void> }).close?.().catch(() => {});
       sandboxFailure = { message: "The sandbox transport did not come up.", at: Date.now() };
       sandboxSession = null;
       throw new Error("The sandbox transport did not come up.");
