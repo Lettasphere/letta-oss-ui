@@ -946,6 +946,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { drafts, cwdOverrides, modelOverrides };
     };
 
+    // The sandbox gate BEFORE the optimistic set (Harry's test: the late
+    // gate fired after the composer cleared — the draft was lost and the
+    // send button stayed disabled until retyped). A blocked send leaves
+    // everything intact; picking a machine target then re-enables.
+    const pickedEnv =
+      key in state.envOverrides ? state.envOverrides[key] : undefined;
+    if (
+      state.settings?.allowCloudSandbox === false &&
+      (pickedEnv === null || pickedEnv === undefined)
+    ) {
+      set({
+        notice:
+          "Cloud sandbox is turned off in Settings — pick a machine target for this conversation, or re-enable the sandbox.",
+      });
+      return;
+    }
     const wasRunning = activeId ? Boolean(state.chats[activeId]?.running) : false;
     if (activeId) {
       set((current) => ({
@@ -967,15 +983,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     try {
-      const pickedEnv =
-      key in state.envOverrides ? state.envOverrides[key] : undefined;
-      // The sandbox gate (Harry Dec 2): disallowed + the pick is sandbox
-      // (null) or unset (default = managed sandbox) → block before the
-      // session boots. A picked COMPUTER is always allowed.
-      if (get().settings?.allowCloudSandbox === false && (pickedEnv === null || pickedEnv === undefined)) {
-        set({ notice: "Cloud sandbox is turned off in Settings — pick a machine target for this conversation, or re-enable the sandbox." });
-        return;
-      }
       const conversation = await api.sendMessage({
         agentId,
         conversationId: activeId,
