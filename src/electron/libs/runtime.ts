@@ -763,6 +763,19 @@ async function runTurn(
 
 export async function sendMessage(input: SendMessageInput): Promise<ConversationSummary> {
   const sdk = await ensureClient();
+  // The user-side cloud-sandbox gate (Harry, Dec 2): when disallowed AND no
+  // explicit machine target is set, a cloud send would boot the SDK's default
+  // managed sandbox — the orphan-conversation source. Block with the
+  // actionable message; the user picks a target or re-enables the setting.
+  if ((sdk as { backend?: string }).backend === "cloud") {
+    const stored = load();
+    if (stored.allowCloudSandbox === false && !input.computer) {
+      throw new Error(
+        "Cloud sandbox is turned off in Settings — pick a machine target for this conversation before sending.",
+      );
+    }
+  }
+
   const text = input.text.trim();
   if (!text) throw new Error("Message is empty.");
   // Mid-run sends on the ACTIVE session queue server-side (the session
