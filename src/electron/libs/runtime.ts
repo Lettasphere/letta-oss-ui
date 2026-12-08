@@ -590,21 +590,32 @@ export async function renameConversation(
 }
 
 export async function deleteConversation(conversationId: string): Promise<void> {
-  await stopTurn(conversationId);
-  // The SDK's ConversationsClient (management transport) exposes no delete
-  // (verified: createConversationsClient's returned surface). The REST route
-  // EXISTS on the server (404-not-405 on a nonexistent id, verified live).
-  // Raw fetch against the API base URL — the same credentials/connection
-  // the SDK itself uses (getConnectionConfig: apiBaseUrl + apiKey).
+  // Agents Chat's contract (api.ts canDeleteConversations): deletion is
+  // cloud-only — the REST surface has DELETE /v1/conversations/{id}, the
+  // app-server protocol has no conversation_delete command. The menu hides
+  // the action off-cloud; this is the enforcement for other callers.
   const config = getConnectionConfig();
+  if (config.backend !== "cloud") {
+    throw new Error("This server doesn't support deleting conversations.");
+  }
+  await stopTurn(conversationId);
+  // Raw REST: the SDK's ConversationsClient exposes no delete (verified
+  // against createConversationsClient's surface). Same credentials the SDK
+  // uses. The timeout turns a hang into a visible error — Harry's Dec 7
+  // report was "nothing happens", and a silent wait is indistinguishable
+  // from a dead button.
   const base = (config.apiBaseUrl ?? "https://api.letta.com").replace(/\/$/, "");
-  const response = await fetch(`${base}/v1/conversations/${conversationId}`, {
-    method: "DELETE",
-    headers: {
-      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-      ...(config.serverToken ? { "X-App-Server-Token": config.serverToken } : {}),
+  const response = await fetch(
+    `${base}/v1/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      signal: AbortSignal.timeout(15_000),
     },
-  });
+  );
   if (!response.ok) {
     throw new Error(`Delete failed: ${response.status} ${response.statusText}`);
   }

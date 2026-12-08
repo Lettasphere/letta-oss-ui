@@ -643,3 +643,50 @@ function recordDirtyForTest(state: { dirtyFields: Map<string, Set<string>> }, ro
   }
   fields.add(field);
 }
+
+
+describe("delete conversation (Agents Chat pattern)", () => {
+  it("removes the row immediately and tombstones it against stale pages", async () => {
+    const doomed = conversation("conv-doomed", { title: "Automated session 2026-11-28" });
+    bridge.listConversations.mockResolvedValue([doomed]);
+    await connect();
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-doomed")).toBe(true);
+
+    // Hold the server call unresolved — the row must ALREADY be gone
+    // (Harry, Dec 7: the old path showed nothing until the server answered).
+    let resolveDelete!: () => void;
+    bridge.deleteConversation.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveDelete = resolve; }),
+    );
+    const pending = useAppStore.getState().deleteConversation("conv-doomed");
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-doomed")).toBe(false);
+
+    // A page fetched BEFORE the delete re-delivers the row: blocked.
+    useAppStore.getState().handleEvent({
+      type: "conversations.partial",
+      agentId: "agent-2",
+      rows: [doomed],
+    });
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-doomed")).toBe(false);
+
+    resolveDelete();
+    await pending;
+    expect(useAppStore.getState().deletedIds.has("conv-doomed")).toBe(true);
+  });
+
+  it("restores the row with a notice when the server refuses", async () => {
+    const kept = conversation("conv-kept", { title: "Kept" });
+    bridge.listConversations.mockResolvedValue([kept]);
+    await connect();
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    bridge.deleteConversation.mockRejectedValueOnce(new Error("Delete failed: 401 Unauthorized"));
+    await useAppStore.getState().deleteConversation("conv-kept");
+    const state = useAppStore.getState();
+    expect(state.conversations.some((c) => c.id === "conv-kept")).toBe(true);
+    expect(state.deletedIds.has("conv-kept")).toBe(false);
+    expect(state.notice).toContain("Couldn't delete");
+  });
+});
