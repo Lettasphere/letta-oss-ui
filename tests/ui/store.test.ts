@@ -5,6 +5,7 @@ import type {
   AppSettings,
   ChatRow,
   ConversationSummary,
+  DeleteResult,
   ModelOption,
 } from "../../src/ui/types";
 
@@ -73,7 +74,7 @@ function createBridge() {
     loadHistory: vi.fn(),
     renameConversation: vi.fn(),
     archiveConversation: vi.fn(),
-    deleteConversation: vi.fn(),
+    deleteConversation: vi.fn(async (): Promise<DeleteResult> => ({ ok: true })),
     sendMessage: vi.fn(),
     stopTurn: vi.fn(),
     respondApproval: vi.fn(),
@@ -646,19 +647,23 @@ function recordDirtyForTest(state: { dirtyFields: Map<string, Set<string>> }, ro
 
 
 describe("delete conversation (Agents Chat pattern)", () => {
-  it("removes the row immediately and tombstones it against stale pages", async () => {
-    const doomed = conversation("conv-doomed", { title: "Automated session 2026-11-28" });
-    bridge.listConversations.mockResolvedValue([doomed]);
+  const seed = async (rows: ReturnType<typeof conversation>[]) => {
+    bridge.listConversations.mockResolvedValue(rows);
     await connect();
     await useAppStore.getState().selectAgent("agent-2");
     await flush();
+  };
+
+  it("removes the row immediately and tombstones it against stale pages", async () => {
+    const doomed = conversation("conv-doomed", { title: "Automated session 2026-11-28" });
+    await seed([doomed]);
     expect(useAppStore.getState().conversations.some((c) => c.id === "conv-doomed")).toBe(true);
 
     // Hold the server call unresolved — the row must ALREADY be gone
     // (Harry, Dec 7: the old path showed nothing until the server answered).
-    let resolveDelete!: () => void;
+    let resolveDelete!: (result: { ok: true }) => void;
     bridge.deleteConversation.mockImplementationOnce(
-      () => new Promise<void>((resolve) => { resolveDelete = resolve; }),
+      () => new Promise<{ ok: true }>((resolve) => { resolveDelete = resolve; }),
     );
     const pending = useAppStore.getState().deleteConversation("conv-doomed");
     expect(useAppStore.getState().conversations.some((c) => c.id === "conv-doomed")).toBe(false);
@@ -671,22 +676,93 @@ describe("delete conversation (Agents Chat pattern)", () => {
     });
     expect(useAppStore.getState().conversations.some((c) => c.id === "conv-doomed")).toBe(false);
 
-    resolveDelete();
+    resolveDelete({ ok: true });
     await pending;
     expect(useAppStore.getState().deletedIds.has("conv-doomed")).toBe(true);
   });
 
-  it("restores the row with a notice when the server refuses", async () => {
+  it("restores the row with a notice when the server REFUSES", async () => {
     const kept = conversation("conv-kept", { title: "Kept" });
-    bridge.listConversations.mockResolvedValue([kept]);
-    await connect();
-    await useAppStore.getState().selectAgent("agent-2");
-    await flush();
-    bridge.deleteConversation.mockRejectedValueOnce(new Error("Delete failed: 401 Unauthorized"));
+    await seed([kept]);
+    bridge.deleteConversation.mockResolvedValueOnce({
+      ok: false,
+      kind: "refused",
+      message: "Delete failed: 401 Unauthorized",
+    });
     await useAppStore.getState().deleteConversation("conv-kept");
     const state = useAppStore.getState();
     expect(state.conversations.some((c) => c.id === "conv-kept")).toBe(true);
     expect(state.deletedIds.has("conv-kept")).toBe(false);
     expect(state.notice).toContain("Couldn't delete");
+  });
+
+  it("NO server answer (timeout): never re-inserts blindly — the next sweep reconciles", async () => {
+    const lost = conversation("conv-lost", { title: "Lost answer" });
+    await seed([lost]);
+    bridge.deleteConversation.mockResolvedValueOnce({
+      ok: false,
+      kind: "unreachable",
+      message: "Delete timed out — the server did not answer.",
+    });
+    await useAppStore.getState().deleteConversation("conv-lost");
+    // Unknown state: the row stays OUT and the tombstone stays UP.
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-lost")).toBe(false);
+    expect(useAppStore.getState().deletedIds.has("conv-lost")).toBe(true);
+    expect(useAppStore.getState().notice).toContain("re-checks");
+
+    // A NEWER settled sweep that still lists it → the server kept it → restored.
+    // The suite stubs randomUUID to a constant; the reconcile keys on sweep
+    // identity, so the resweep needs a genuinely new id (beforeEach restores).
+    let seq = 0;
+    vi.stubGlobal("crypto", { randomUUID: () => `fresh-${++seq}` });
+    const resweep = async () => {
+      useAppStore.setState({ agentId: "agent-1", conversationsLoaded: true, conversations: [] });
+      await useAppStore.getState().selectAgent("agent-2");
+      await flush();
+    };
+    await resweep();
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-lost")).toBe(true);
+    expect(useAppStore.getState().deletedIds.has("conv-lost")).toBe(false);
+  });
+
+  it("NO server answer, server actually deleted it: no ghost — stays gone", async () => {
+    const gone = conversation("conv-gone", { title: "Deleted server-side" });
+    await seed([gone]);
+    bridge.deleteConversation.mockResolvedValueOnce({
+      ok: false,
+      kind: "unreachable",
+      message: "Delete timed out — the server did not answer.",
+    });
+    await useAppStore.getState().deleteConversation("conv-gone");
+    // The next sweep's server list no longer has it: nothing to restore.
+    bridge.listConversations.mockResolvedValue([]);
+    useAppStore.setState({ agentId: "agent-1", conversationsLoaded: true, conversations: [] });
+    await useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    const state = useAppStore.getState();
+    expect(state.conversations.some((c) => c.id === "conv-gone")).toBe(false);
+    expect(state.deletedIds.has("conv-gone")).toBe(true);
+  });
+
+  it("the sweep in flight AT deletion time cannot un-tombstone (its pages may predate the delete)", async () => {
+    const doomed = conversation("conv-stale", { title: "Stale sweep" });
+    await seed([doomed]);
+    // A new sweep starts and hangs mid-flight.
+    let resolveFull!: (rows: ReturnType<typeof conversation>[]) => void;
+    bridge.listConversations.mockImplementation(
+      () => new Promise<ReturnType<typeof conversation>[]>((resolve) => { resolveFull = resolve; }),
+    );
+    useAppStore.setState({ agentId: "agent-1", conversationsLoaded: true, conversations: [] });
+    const sweepPromise = useAppStore.getState().selectAgent("agent-2");
+    await flush();
+    // Delete DURING that sweep — its id is the tombstone's bornAt.
+    bridge.deleteConversation.mockResolvedValueOnce({ ok: false, kind: "unreachable", message: "Delete timed out — the server did not answer." });
+    await useAppStore.getState().deleteConversation("conv-stale");
+    // The sweep's final set still carries the row (fetched before the delete).
+    resolveFull([doomed]);
+    await sweepPromise;
+    await flush();
+    expect(useAppStore.getState().conversations.some((c) => c.id === "conv-stale")).toBe(false);
+    expect(useAppStore.getState().deletedIds.has("conv-stale")).toBe(true);
   });
 });
