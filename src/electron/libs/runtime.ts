@@ -19,6 +19,7 @@ import type {
   ChatRow,
   ConnectionState,
   ConversationSummary,
+  DeleteResult,
   HistoryResult,
   SendMessageInput,
 } from "../types.js";
@@ -589,27 +590,69 @@ export async function renameConversation(
   );
 }
 
-export async function deleteConversation(conversationId: string): Promise<void> {
-  await stopTurn(conversationId);
-  // The SDK's ConversationsClient (management transport) exposes no delete
-  // (verified: createConversationsClient's returned surface). The REST route
-  // EXISTS on the server (404-not-405 on a nonexistent id, verified live).
-  // Raw fetch against the API base URL — the same credentials/connection
-  // the SDK itself uses (getConnectionConfig: apiBaseUrl + apiKey).
+export async function deleteConversation(conversationId: string): Promise<DeleteResult> {
+  // Agents Chat's contract (api.ts canDeleteConversations): deletion is
+  // cloud-only — the REST surface has DELETE /v1/conversations/{id}, the
+  // app-server protocol has no conversation_delete command. The menu hides
+  // the action off-cloud; this is the enforcement for other callers.
   const config = getConnectionConfig();
+  if (config.backend !== "cloud") {
+    return {
+      ok: false,
+      kind: "unsupported",
+      message: "This server doesn't support deleting conversations.",
+    };
+  }
+  // A cloud backend with no key would put a literal "Bearer undefined" on
+  // the wire (Uncia #38 UGLY1): fail BEFORE the request, as no-answer.
+  if (!config.apiKey) {
+    return {
+      ok: false,
+      kind: "unreachable",
+      message: "No API key is configured for this cloud connection.",
+    };
+  }
+  await stopTurn(conversationId);
+  // Raw REST: the SDK's ConversationsClient exposes no delete (verified
+  // against createConversationsClient's surface). Same credentials the SDK
+  // uses. The timeout turns a hang into a visible outcome — Harry's Dec 7
+  // report was "nothing happens", and a silent wait is indistinguishable
+  // from a dead button. No HTTP response = state UNKNOWN, reported as such.
   const base = (config.apiBaseUrl ?? "https://api.letta.com").replace(/\/$/, "");
-  const response = await fetch(`${base}/v1/conversations/${conversationId}`, {
-    method: "DELETE",
-    headers: {
-      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-      ...(config.serverToken ? { "X-App-Server-Token": config.serverToken } : {}),
-    },
-  });
+  let response: Response;
+  try {
+    response = await fetch(
+      `${base}/v1/conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    return {
+      ok: false,
+      kind: "unreachable",
+      message:
+        name === "TimeoutError" || name === "AbortError"
+          ? "Delete timed out — the server did not answer."
+          : `Delete did not reach the server: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
   if (!response.ok) {
-    throw new Error(`Delete failed: ${response.status} ${response.statusText}`);
+    return {
+      ok: false,
+      kind: "refused",
+      message: `Delete failed: ${response.status} ${response.statusText}`,
+    };
   }
   conversations.delete(conversationId);
   forgetConversation(conversationId);
+  return { ok: true };
 }
 
 export async function archiveConversation(conversationId: string): Promise<void> {
@@ -881,7 +924,13 @@ export async function stopTurn(conversationId: string): Promise<void> {
   setActivity(turn, "Stopping");
   // If the runtime does not wind the turn down promptly, end it locally.
   setTimeout(() => finishTurn(turn), STOP_GRACE_MS).unref();
-  await turn.session.abort().catch(() => undefined);
+  // Ceiling on the abort (Uncia #38 UGLY2): STOP_GRACE_MS winds the turn
+  // down LOCALLY but never resolves an abort() that hangs — a second silent
+  // wait on the delete/archive/stop paths. Race it against the same grace.
+  await Promise.race([
+    turn.session.abort().catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, STOP_GRACE_MS).unref()),
+  ]);
 }
 
 export function respondApproval(

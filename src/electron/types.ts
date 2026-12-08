@@ -209,6 +209,15 @@ export type HistoryResult = {
   approvals: ApprovalRequest[];
 };
 
+/** Delete outcome as a RESULT, not a throw: the store must tell a server
+ * REFUSAL (the row still exists → restore it) from NO server answer (state
+ * unknown → never re-insert blindly; the next settled sweep reconciles — a
+ * blind re-insert here can strand a permanent ghost under the merge's
+ * retention rule. Uncia #38 WILL-HURT). */
+export type DeleteResult =
+  | { ok: true }
+  | { ok: false; kind: "refused" | "unreachable" | "unsupported"; message: string };
+
 export type SendMessageInput = {
   agentId: string;
   /** null starts a new conversation. */
@@ -386,7 +395,7 @@ export type AppRequests = {
   loadHistory(conversationId: string, limit: number): HistoryResult;
   renameConversation(conversationId: string, title: string): ConversationSummary;
   archiveConversation(conversationId: string): void;
-  deleteConversation(input: { conversationId: string }): Promise<void>;
+  deleteConversation(input: { conversationId: string }): Promise<DeleteResult>;
   sendMessage(input: SendMessageInput): ConversationSummary;
   stopTurn(conversationId: string): void;
   respondApproval(conversationId: string, requestId: string, decision: ApprovalDecision): void;

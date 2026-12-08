@@ -159,6 +159,15 @@ type AppState = {
   view: "chat" | "memory" | "schedules";
   memory: MemoryState | null;
   conversations: ConversationSummary[];
+  /** Session-scoped tombstones for user-deleted conversations: stale
+   * in-flight pages must not re-append them (the _archived pattern's
+   * sibling). Value = the sweepId current at deletion; only a NEWER sweep
+   * (different id — sweeps are single-flight) may reconcile a tombstone
+   * against its settled final set. Never persisted — a restart reconciles
+   * to server truth. Entries live for the session (no TTL: a TTL
+   * re-introduces resurrect-flicker); growth is one id per delete, so a
+   * mass-delete costs bytes, not a mechanism. */
+  deletedIds: Map<string, string | null>;
   conversationsLoading: boolean;
   /** True from first paint until the FULL verified list lands. */
   conversationsRefreshing: boolean;
@@ -364,6 +373,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   effortOverrides: {},
   stagedAttachments: [],
   notice: null,
+  deletedIds: new Map<string, string | null>(),
   settingsOpen: false,
   settingsTab: "connection",
   newAgentOpen: false,
@@ -534,7 +544,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // existing rows are never touched.
         if (event.agentId === get().agentId) {
           set((state) => {
-            const have = new Set(state.conversations.map((c) => c.id));
+            const have = new Set([...state.conversations.map((c) => c.id), ...state.deletedIds.keys()]);
             const append = event.rows.filter((c) => !have.has(c.id));
             return append.length > 0
               ? { conversations: [...state.conversations, ...append].sort(compareConversations) }
@@ -719,7 +729,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const immediate = await api.listConversationsImmediate(agentId);
         if (get().agentId === agentId && get().sweepId === sweepId) {
           set((state) => {
-            const have = new Set(state.conversations.map((c) => c.id));
+            const have = new Set([...state.conversations.map((c) => c.id), ...state.deletedIds.keys()]);
             const append = immediate.filter((c) => !have.has(c.id));
             return append.length > 0
               ? { conversations: [...state.conversations, ...append].sort(compareConversations) }
@@ -734,7 +744,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // First paint: append-only for absent rows (the partial rule —
         // existing rows are NEVER touched by partials).
         set((state) => {
-          const have = new Set(state.conversations.map((c) => c.id));
+          const have = new Set([...state.conversations.map((c) => c.id), ...state.deletedIds.keys()]);
           const append = first.filter((c) => !have.has(c.id));
           return append.length > 0
             ? { conversations: [...state.conversations, ...append].sort(compareConversations), conversationsLoading: false }
@@ -760,6 +770,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           const localById = new Map(state.conversations.map((c) => [c.id, c]));
           const merged: ConversationSummary[] = [];
           const seen = new Set<string>();
+          // Reconcile delete tombstones against a SETTLED, NEWER sweep: a
+          // row the server still has (the delete never landed — timeout,
+          // no key, offline) re-enters here; one it no longer has stays
+          // tombstoned. The sweep in flight AT deletion time (bornAt ===
+          // sweepId) is skipped — its pages may predate the delete
+          // (Uncia #38: the ghost-row crack, closed at the reconciler).
+          const finalIds = new Set(conversations.map((row) => row.id));
+          const stillDeleted = new Map(state.deletedIds);
+          for (const [id, bornAt] of state.deletedIds) {
+            if (sweepId !== bornAt && finalIds.has(id)) stillDeleted.delete(id);
+          }
           // 1. Final-set rows: dirty fields keep local values; others take
           //    the sweep's server values.
           for (const row of conversations) {
@@ -774,6 +795,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             // map is per-generation). A FRESH sweep with a stale server
             // listing can still re-add the row — documented limitation,
             // NOT fixed here.
+            // A user-deleted row never re-enters, even from a stale
+            // in-flight sweep fetched before the delete.
+            if (stillDeleted.has(row.id)) continue;
             if (fields?.has("_archived")) continue;
             if (fields && local) {
               const next = { ...row };
@@ -796,6 +820,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
           return {
             conversations: merged.sort(compareConversations),
+            deletedIds: stillDeleted,
             conversationsLoading: false,
             conversationsRefreshing: false,
             conversationsLoaded: true,
@@ -1052,21 +1077,51 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteConversation: async (conversationId) => {
-    // Deletion is irreversible — the menu confirms BEFORE calling here.
-    try {
-      await api.deleteConversation({ conversationId });
-      set((state) => {
-        const chats = { ...state.chats };
-        delete chats[conversationId];
-        return {
-          chats,
-          conversations: state.conversations.filter((item) => item.id !== conversationId),
-          activeId: state.activeId === conversationId ? null : state.activeId,
-        };
-      });
-    } catch (error) {
-      set({ notice: errorMessage(error) });
-    }
+    // Agents Chat's pattern (Harry, Dec 7: "nothing happens" — the old path
+    // gave zero feedback until the server answered): the row leaves
+    // IMMEDIATELY. What happens on failure depends on whether the SERVER
+    // ANSWERED (Uncia #38 WILL-HURT): a refusal means it still has the row
+    // → restore now; no answer (timeout, offline, no key, unsupported)
+    // means state UNKNOWN → never re-insert blindly (the merge's retention
+    // would strand a ghost) — the tombstone stays and the next settled
+    // sweep reconciles. The menu confirms BEFORE calling here (two-step).
+    const row = get().conversations.find((c) => c.id === conversationId) ?? null;
+    const previousChat = get().chats[conversationId] ?? null;
+    const wasActive = get().activeId === conversationId;
+    set((state) => {
+      const chats = { ...state.chats };
+      delete chats[conversationId];
+      return {
+        chats,
+        conversations: state.conversations.filter((item) => item.id !== conversationId),
+        activeId: wasActive ? null : state.activeId,
+        deletedIds: new Map(state.deletedIds).set(conversationId, state.sweepId),
+      };
+    });
+    const result = await api.deleteConversation({ conversationId });
+    if (result.ok) return;
+    const restore = result.kind === "refused";
+    set((state) => {
+      const deletedIds = new Map(state.deletedIds);
+      if (restore) deletedIds.delete(conversationId);
+      return {
+        deletedIds,
+        conversations:
+          restore && row && !state.conversations.some((c) => c.id === conversationId)
+            ? [...state.conversations, row].sort(compareConversations)
+            : state.conversations,
+        chats:
+          restore && previousChat && !state.chats[conversationId]
+            ? { ...state.chats, [conversationId]: previousChat }
+            : state.chats,
+        activeId: restore
+          ? (state.activeId ?? (wasActive ? conversationId : state.activeId))
+          : state.activeId,
+        notice: restore
+          ? `Couldn't delete: ${result.message}`
+          : `${result.message} The list re-checks on the next refresh.`,
+      };
+    });
   },
 
   archiveConversation: async (conversationId) => {
