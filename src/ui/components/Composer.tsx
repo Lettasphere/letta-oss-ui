@@ -476,6 +476,9 @@ function PermissionMenu() {
               </span>
             </DropdownMenu.Item>
           ))}
+          <p className="{ menuItem } mx-2 mt-1 cursor-default border-t border-line pt-2 text-xs font-normal text-muted">
+            Applies to this chat now. Saved as the default for new chats.
+          </p>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
