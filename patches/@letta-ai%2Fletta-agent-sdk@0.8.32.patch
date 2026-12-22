@@ -1,0 +1,28 @@
+diff --git a/dist/client-entry.js b/dist/client-entry.js
+index 0d38d9470c5859c5692d91258c20f39440f1d12f..b1faf6a4a6fb98c7dd88b3bd8ddf76d79dfb1dfc 100644
+--- a/dist/client-entry.js
++++ b/dist/client-entry.js
+@@ -14728,6 +14728,9 @@ function registerAppServerControlRequestHandler(config) {
+     const request = parseToolApprovalRequest(message, config.getRuntime());
+     if (!request)
+       return;
++    const own = config.getRuntime();
++    if (own && own.conversation_id && request.runtime && request.runtime.conversation_id && request.runtime.conversation_id !== own.conversation_id)
++      return;
+     const cached = approvals.get(request.key);
+     if (cached) {
+       if (cached.sent) {
+diff --git a/dist/index.js b/dist/index.js
+index 865351149244bcc83df6c868e3f44afe9bd6de80..3cef98a852a79945f27e390cf0f210f2d9ed4029 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -14786,6 +14786,9 @@ function registerAppServerControlRequestHandler(config) {
+     const request = parseToolApprovalRequest(message, config.getRuntime());
+     if (!request)
+       return;
++    const own = config.getRuntime();
++    if (own && own.conversation_id && request.runtime && request.runtime.conversation_id && request.runtime.conversation_id !== own.conversation_id)
++      return;
+     const cached = approvals.get(request.key);
+     if (cached) {
+       if (cached.sent) {
