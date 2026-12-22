@@ -442,6 +442,7 @@ function EffortMenu() {
 function PermissionMenu() {
   const current = useAppStore((state) => state.settings?.permissionMode ?? "standard");
   const saveSettings = useAppStore((state) => state.saveSettings);
+  const activeId = useAppStore((state) => state.activeId);
   const label = PERMISSION_MODES.find((item) => item.mode === current)?.label ?? current;
 
   return (
@@ -457,7 +458,14 @@ function PermissionMenu() {
             <DropdownMenu.Item
               key={item.mode}
               className={menuItem}
-              onSelect={() => void saveSettings({ permissionMode: item.mode })}
+              // Saved as the default for future runs; applied live to THIS
+              // chat only (D02) — never to unrelated running sessions.
+              onSelect={() =>
+                void saveSettings({
+                  permissionMode: item.mode,
+                  ...(activeId ? { permissionModeConversationId: activeId } : {}),
+                })
+              }
             >
               <span className="w-4 shrink-0">
                 {item.mode === current && <CheckIcon className="h-4 w-4 text-accent" />}

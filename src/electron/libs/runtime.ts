@@ -184,6 +184,13 @@ async function connect(): Promise<LettaAgentClient> {
       });
       detail = "Letta Cloud (via this machine's remote registration)";
     }
+    // Execution routing is MUTUALLY EXCLUSIVE (audit D01): the private-server
+    // branch used to be a plain `else`, so cloud-only and remote-env — which
+    // had already built a cloud client — fell into it, spawned a local app
+    // server and REPLACED the cloud client. The UI then reported "cloud"
+    // while every session ran locally and the per-conversation computer pick
+    // was dropped at resumeSession. The private server belongs to local
+    // execution only.
     if (config.backend === "remote" && !next) {
       if (!config.serverUrl) throw new Error("Add your Letta server URL in Settings.");
       next = new LettaAgentClient({
@@ -192,7 +199,7 @@ async function connect(): Promise<LettaAgentClient> {
         ...(config.serverToken ? { authToken: config.serverToken } : {}),
       });
       detail = config.serverUrl;
-    } else {
+    } else if (!next) {
       const cloud = config.backend === "cloud";
       owned = await startAppServer({
         harnessBackend: cloud ? "api" : "local",
@@ -213,13 +220,19 @@ async function connect(): Promise<LettaAgentClient> {
     // A cheap request that proves the server is reachable and authenticated.
     await next.agents.list({ limit: 1 });
 
+    // The control endpoint is the app-server this build actually owns or the
+    // configured remote — never an empty URL. Cloud-only/remote-env with no
+    // server URL have no app-server control surface; consumers degrade to
+    // "unavailable" (serverBackend → null) instead of hanging on "".
     setControlTarget(
       owned
         ? { url: owned.url }
-        : {
-            url: config.serverUrl,
-            ...(config.serverToken ? { authToken: config.serverToken } : {}),
-          },
+        : config.serverUrl
+          ? {
+              url: config.serverUrl,
+              ...(config.serverToken ? { authToken: config.serverToken } : {}),
+            }
+          : null,
     );
     const providers = (await serverBackend()) === "local";
 
@@ -906,9 +919,24 @@ export function respondApproval(
 }
 
 /** Apply a permission mode change to turns that are already running. */
-export function applyPermissionMode(): void {
+/**
+ * Apply a permission change to ONE conversation's running turn.
+ *
+ * The saved setting (updateSettings) stays the default for FUTURE runs. This
+ * live update touches only the originating chat's session (audit D02: the old
+ * broadcast widened every running turn from any chat's shield, and swallowed
+ * failures). No conversation id — the Settings dialog — means future default
+ * only: no live session is touched. A rejected update is thrown so the
+ * renderer can show it instead of displaying a mode the session never took.
+ */
+export async function applyPermissionMode(conversationId?: string): Promise<void> {
+  if (!conversationId) return;
+  const turn = turns.get(conversationId);
+  if (!turn || turn.stopped) return;
   const permissionMode = getPermissionMode();
-  for (const turn of turns.values()) {
-    void turn.session.changeDeviceState({ permissionMode }).catch(() => undefined);
+  try {
+    await turn.session.changeDeviceState({ permissionMode });
+  } catch (error) {
+    throw new Error(`Couldn't apply permission mode to this chat: ${describeError(error)}`);
   }
 }
