@@ -155,7 +155,9 @@ async function connect(): Promise<LettaAgentClient> {
   let owned: AppServerHandle | null = null;
   const mode = load().executionMode ?? "local";
   try {
-    let detail: string;
+    // Assigned by whichever branch builds the client; the initializer only
+    // satisfies flow analysis for the mutually-exclusive shape above.
+    let detail = "Letta Cloud";
     // Execution mode 3 — cloud-only: direct cloud client. Sessions run in
     // the SDK-managed sandbox or on a registered computer (per-conversation
     // pick); no local process, no local file access.
