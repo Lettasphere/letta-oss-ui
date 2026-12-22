@@ -193,7 +193,7 @@ describe("approval ownership (D03)", () => {
   // The cloud app-server delivers every approval request to EACH connection of
   // the agent, so a session's hook also sees other conversations' tool calls.
   // A turn answers only requests for tool calls it has itself streamed.
-  const events: Array<{ type: string; conversationId?: string; requestId?: string }> = [];
+  const events: Array<{ type: string; conversationId?: string; request?: { requestId?: string } }> = [];
 
   async function twoRunningChats(): Promise<void> {
     events.length = 0;
@@ -234,9 +234,26 @@ describe("approval ownership (D03)", () => {
 
   it("a request without a tool call id is treated as this turn's (older server shape)", async () => {
     await twoRunningChats();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const pending = state.sessions[0]!.canUseTool("Bash", { command: "uptime" }, { requestId: "perm-legacy" });
     expect(events.filter((e) => e.type === "approval.requested").map((e) => e.conversationId)).toEqual(["conv-a"]);
+    // The fallback class is observed, not assumed.
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/without toolCallId.*Bash/));
+    warn.mockRestore();
     runtime.respondApproval("conv-a", "perm-legacy", { behavior: "allow" });
+    expect(await settles(pending)).toEqual({ behavior: "allow" });
+  });
+
+  it("an own request whose tool-call row lands a tick late is still shown (no deadlock)", async () => {
+    await twoRunningChats();
+    state.rows = [];
+    // The hook runs before the row is applied; transport order normally prevents this.
+    const pending = state.sessions[0]!.canUseTool("Bash", { command: "uptime" }, { requestId: "perm-late", toolCallId: "call-late" });
+    expect(events.filter((e) => e.type === "approval.requested")).toEqual([]);
+    state.rows = [{ kind: "tool_call", toolCallId: "call-late" }];
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.filter((e) => e.type === "approval.requested").map((e) => e.request?.requestId)).toEqual(["perm-late"]);
+    runtime.respondApproval("conv-a", "perm-late", { behavior: "allow" });
     expect(await settles(pending)).toEqual({ behavior: "allow" });
   });
 });

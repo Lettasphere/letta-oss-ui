@@ -857,6 +857,24 @@ export async function sendMessage(input: SendMessageInput): Promise<Conversation
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort as import("@letta-ai/letta-agent-sdk").ReasoningEffort } : {}),
       canUseTool: (toolName, toolInput, context) =>
         new Promise<CanUseToolResponse>((resolve) => {
+          const ask = (): void => {
+            const request: ApprovalRequest = {
+              requestId: context?.requestId ?? randomUUID(),
+              toolCallId,
+              toolName,
+              input: toolInput,
+              suggestions: context?.permissionSuggestions ?? [],
+            };
+            turn.approvals.set(request.requestId, { request, resolve });
+            // Make sure the tool call is on screen before asking about it.
+            flushRows(turn);
+            emit({
+              type: "approval.requested",
+              conversationId: turn.conversationId,
+              agentId: turn.agentId,
+              request,
+            });
+          };
           // The cloud app-server delivers every tool-approval request to EACH
           // connection of the agent, so this hook is also invoked for other
           // conversations' tool calls (22 Dec finding). A request for a tool
@@ -864,23 +882,22 @@ export async function sendMessage(input: SendMessageInput): Promise<Conversation
           // owning turn's hook answers it. Never deny it here — a denial from
           // the wrong session would veto the owning conversation's command.
           const toolCallId = context?.toolCallId ?? null;
-          if (toolCallId && !issuedByTurn(turn, toolCallId)) return;
-          const request: ApprovalRequest = {
-            requestId: context?.requestId ?? randomUUID(),
-            toolCallId,
-            toolName,
-            input: toolInput,
-            suggestions: context?.permissionSuggestions ?? [],
-          };
-          turn.approvals.set(request.requestId, { request, resolve });
-          // Make sure the tool call is on screen before asking about it.
-          flushRows(turn);
-          emit({
-            type: "approval.requested",
-            conversationId: turn.conversationId,
-            agentId: turn.agentId,
-            request,
-          });
+          if (!toolCallId) {
+            // Older server shape: cannot attribute, so treat as ours. Observed,
+            // not assumed, so a real approval class without the id is noticed.
+            console.warn(`[runtime] approval without toolCallId; treating as this turn's (${toolName})`);
+          } else if (!issuedByTurn(turn, toolCallId)) {
+            // The tool_call row precedes its approval on the stream, so an own
+            // request is already in the transcript. Re-check once after a
+            // macrotask before abstaining: if that order ever failed, both
+            // hooks would abstain and the approval would hang. One tick on a
+            // foreign request is cheap; a deadlock is not.
+            setTimeout(() => {
+              if (issuedByTurn(turn, toolCallId)) ask();
+            }, 0);
+            return;
+          }
+          ask();
         }),
     }),
   };
