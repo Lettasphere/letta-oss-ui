@@ -939,6 +939,6 @@ export async function applyPermissionMode(conversationId?: string): Promise<void
   try {
     await turn.session.changeDeviceState({ permissionMode });
   } catch (error) {
-    throw new Error(`Couldn't apply permission mode to this chat: ${describeError(error)}`);
+    throw new Error(`Couldn't apply permission mode to this chat: ${describeError(error)}`, { cause: error });
   }
 }
