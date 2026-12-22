@@ -659,6 +659,17 @@ export async function loadHistory(conversationId: string, limit: number): Promis
 
 // --- Turns ------------------------------------------------------------------
 
+/**
+ * True when the turn's own transcript already holds the tool call an approval
+ * is for. The SDK's approval callback carries no conversation id, so ownership
+ * is decided by the tool call id this turn has streamed.
+ */
+function issuedByTurn(turn: Turn, toolCallId: string): boolean {
+  return turn.accumulator.rows().some(
+    (row) => row.kind === "tool_call" && row.toolCallId === toolCallId,
+  );
+}
+
 function flushRows(turn: Turn): void {
   if (turn.flushTimer) {
     clearTimeout(turn.flushTimer);
@@ -846,9 +857,17 @@ export async function sendMessage(input: SendMessageInput): Promise<Conversation
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort as import("@letta-ai/letta-agent-sdk").ReasoningEffort } : {}),
       canUseTool: (toolName, toolInput, context) =>
         new Promise<CanUseToolResponse>((resolve) => {
+          // The cloud app-server delivers every tool-approval request to EACH
+          // connection of the agent, so this hook is also invoked for other
+          // conversations' tool calls (22 Dec finding). A request for a tool
+          // call this turn never issued is not ours: leave it unanswered so the
+          // owning turn's hook answers it. Never deny it here — a denial from
+          // the wrong session would veto the owning conversation's command.
+          const toolCallId = context?.toolCallId ?? null;
+          if (toolCallId && !issuedByTurn(turn, toolCallId)) return;
           const request: ApprovalRequest = {
             requestId: context?.requestId ?? randomUUID(),
-            toolCallId: context?.toolCallId ?? null,
+            toolCallId,
             toolName,
             input: toolInput,
             suggestions: context?.permissionSuggestions ?? [],
