@@ -1091,7 +1091,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   saveSettings: async (update) => {
-    set({ settings: await api.updateSettings(update) });
+    try {
+      set({ settings: await api.updateSettings(update) });
+    } catch (error) {
+      // The setting itself may have saved before a live apply failed:
+      // refresh the snapshot and show why the live chat kept its old mode.
+      const settings = await api.getSettings().catch(() => null);
+      set({ ...(settings ? { settings } : {}), notice: errorMessage(error) });
+    }
     // Mode may have been applied by the dialog alongside these settings.
     void get().refreshExecutionMode();
   },

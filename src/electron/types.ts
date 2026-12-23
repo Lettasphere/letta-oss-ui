@@ -39,6 +39,13 @@ export type SettingsUpdate = {
   apiKey?: string | null;
   serverToken?: string | null;
   permissionMode?: PermissionMode;
+  /**
+   * The chat a permissionMode change was made from. When present, the live
+   * update applies to THAT conversation's running turn only; the saved value
+   * remains the default for future runs. Absent (Settings dialog) = default
+   * only, no live session touched (audit D02).
+   */
+  permissionModeConversationId?: string;
   agentId?: string | null;
   /** Merge-in: agent id -> last-open conversation id. */
   lastConversationByAgent?: Record<string, string>;

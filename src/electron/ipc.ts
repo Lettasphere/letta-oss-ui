@@ -250,9 +250,11 @@ const handlers: Handlers = {
     return result;
   },
   deleteSavedConnection: (input) => deleteSavedConnection(input.id),
-  updateSettings: (update) => {
+  updateSettings: async (update) => {
     const { connectionChanged } = updateSettings(update);
-    if (update.permissionMode) applyPermissionMode();
+    // Live-apply only to the originating chat; a rejected update rejects
+    // here so the renderer surfaces it instead of assuming it took.
+    if (update.permissionMode) await applyPermissionMode(update.permissionModeConversationId);
     // The renderer follows the reconnect through `connection` events.
     if (connectionChanged) void reconnect();
     return getSettings();
