@@ -70,5 +70,8 @@
   "overrides": {
     "@letta-ai/letta-agent-sdk": "0.8.32",
     "@letta-ai/letta-code": "0.34.6"
+  },
+  "patchedDependencies": {
+    "@letta-ai/letta-agent-sdk@0.8.32": "patches/@letta-ai%2Fletta-agent-sdk@0.8.32.patch"
   }
 }
