@@ -35,6 +35,10 @@ export type StoredSettings = {
   /** Durable banner suppression (default false = show the banner).
    * Session dismissal (the ✕) stays separate: per-session, non-persistent. */
   suppressUpdateBanner?: boolean;
+  /** Allow cloud-sandbox sessions (folder browsing with no machine target).
+   * Default true. When false, sandbox boot fails fast client-side — no
+   * createSession call reaches the server (the SDK orphan-bug amplifier). */
+  allowCloudSandbox?: boolean;
   conversationCwds?: Record<string, string>;
   sharedServer?: { enabled: boolean; port: number };
   /** The reused sandbox-browse conversation (created once, persisted). */
@@ -230,6 +234,7 @@ export function getSettings(): AppSettings {
     lastConversationByAgent: stored.lastConversationByAgent ?? {},
     recentCwds: stored.recentCwds ?? [],
     defaultCwd: homedir(),
+    allowCloudSandbox: stored.allowCloudSandbox ?? true,
   };
 }
 

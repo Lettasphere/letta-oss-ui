@@ -31,6 +31,8 @@ const METHODS = [
   "setOsNotifications",
   "getSuppressUpdateBanner",
   "setSuppressUpdateBanner",
+  "getAllowCloudSandbox",
+  "setAllowCloudSandbox",
   "getDefaultDirectory",
   "getTargetFolder",
   "setTargetFolder",

@@ -157,35 +157,95 @@ type RawClient = {
   ) => Promise<{ success?: boolean; folders?: string[]; error?: string }>;
 };
 
+// SANDBOX BOOT INVARIANTS (Uncia #37 R1 — untracked until now; the PR #29
+// flight-leak class): (1) sandboxBoot is ASSIGNED only when null (the guard
+// returns on non-null) — two boots never overlap; (2) the finally belongs to
+// the CALLER whose await settled — the slot clears only after THAT boot
+// settled, and a shared caller awaiting the same promise settles with it;
+// (3) failure paths clear sandboxSession (the session), never sandboxBoot
+// (the slot) — the slot's finally is the only slot-null. One refactor away
+// from breaking silently if any of these moves.
+//
+// Single-flight + fail-fast cache for sandbox boot (Harry's Dec 2 bug report:
+// the SDK's session-orphan bug — each initialize() failure leaves a permanent
+// empty conversation server-side, and the caller's retry loop multiplied them
+// ~6x per launch. 578 fleet-wide). The app cannot fix the SDK's rollback gap,
+// but it CAN stop amplifying it:
+let sandboxBoot: Promise<RawClient> | null = null;
+let sandboxFailure: { message: string; at: number } | null = null;
+const SANDBOX_FAILURE_BACKOFF_MS = 60_000;
+
 async function sandboxTransport(): Promise<RawClient> {
+  // 1. A working cached session wins.
   if (sandboxSession) {
     const existing = (
       (sandboxSession as { controller?: { client?: RawClient } }).controller ?? {}
     ).client;
     if (existing) return existing;
   }
-  const stored = load();
-  const agentId = stored.agentIds?.cloud ?? stored.agentIds?.local ?? "";
-  if (!agentId) throw new Error("Select an agent before browsing folders.");
-  const session = client().createSession(agentId, {
-    permissionMode: "unrestricted",
-  });
-  try {
-    await (session as unknown as { initialize?: () => Promise<void> }).initialize?.();
-  } catch (error) {
-    // The real cause (e.g. 403 cloud-credits-exhausted) must reach the chip —
-    // the generic "did not come up" hid an actionable message for days.
-    const message = error instanceof Error ? error.message : String(error);
-    const symptom = message.includes("credits")
-      ? "Cloud sandbox needs credits (chat.letta.com/preferences/usage) — pick a machine target or add credits."
-      : `Sandbox session failed: ${message}`;
-    throw new Error(symptom, { cause: error });
+  // 2. FAIL-FAST: a recent boot failure short-circuits WITHOUT createSession —
+  //    the retry loop's every attempt otherwise mints another orphan
+  //    conversation server-side. Backoff window: 60s, then one real retry.
+  if (sandboxFailure && Date.now() - sandboxFailure.at < SANDBOX_FAILURE_BACKOFF_MS) {
+    throw new Error(sandboxFailure.message);
   }
-  sandboxSession = session;
-  const transport = ((session as { controller?: { client?: RawClient } }).controller ?? {})
-    .client;
-  if (!transport) throw new Error("The sandbox transport did not come up.");
-  return transport;
+  // 3. SINGLE-FLIGHT: concurrent callers share the in-flight boot instead of
+  //    stacking N createSession calls (N orphan conversations on failure).
+  if (sandboxBoot) return sandboxBoot;
+  sandboxBoot = (async () => {
+    const stored = load();
+    // The user-side sandbox gate (Harry, Dec 2): disallow = fail fast
+    // client-side, BEFORE createSession — the SDK orphan-bug amplifier
+    // never fires. The org-level block (CLOUD_SANDBOX_DISABLED) remains
+    // the server's authority; this is the personal preference layer.
+    if (stored.allowCloudSandbox === false) {
+      throw new Error(
+        "Cloud sandbox is turned off in Settings — pick a machine target for folder browsing.",
+      );
+    }
+    const agentId = stored.agentIds?.cloud ?? stored.agentIds?.local ?? "";
+    if (!agentId) throw new Error("Select an agent before browsing folders.");
+    const session = client().createSession(agentId, {
+      permissionMode: "unrestricted",
+    });
+    try {
+      await (session as unknown as { initialize?: () => Promise<void> }).initialize?.();
+    } catch (error) {
+      // The real cause (e.g. 403 CLOUD_SANDBOX_DISABLED, cloud-credits-exhausted)
+      // must reach the chip — the generic "did not come up" hid an actionable
+      // message for days. ALSO: never cache a failed session (the Phase-2
+      // review's cache-poisoning bug) and record the failure for fail-fast.
+      const message = error instanceof Error ? error.message : String(error);
+      const symptom = message.includes("credits")
+        ? "Cloud sandbox needs credits (chat.letta.com/preferences/usage) — pick a machine target or add credits."
+        : message.includes("CLOUD_SANDBOX_DISABLED") || message.includes("sandbox")
+          ? "Cloud sandboxes are disabled for this org — pick a machine target for folder browsing."
+          : `Sandbox session failed: ${message}`;
+      sandboxFailure = { message: symptom, at: Date.now() };
+      sandboxSession = null;
+      throw new Error(symptom, { cause: error });
+    }
+    sandboxSession = session;
+    const transport = ((session as { controller?: { client?: RawClient } }).controller ?? {})
+      .client;
+    if (!transport) {
+      // Transport-missing after successful initialize: the SDK holds an
+      // initialized-but-untransported session whose server-side conversation
+      // is an orphan of the same species this PR fights — best-effort close
+      // (the same optional surface PR #29's finishTurn already assumes).
+      void (session as unknown as { close?: () => Promise<void> }).close?.().catch(() => {});
+      sandboxFailure = { message: "The sandbox transport did not come up.", at: Date.now() };
+      sandboxSession = null;
+      throw new Error("The sandbox transport did not come up.");
+    }
+    sandboxFailure = null;
+    return transport;
+  })();
+  try {
+    return await sandboxBoot;
+  } finally {
+    sandboxBoot = null;
+  }
 }
 
 async function listInSandbox(path: string): Promise<string[]> {

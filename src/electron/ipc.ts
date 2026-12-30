@@ -138,6 +138,12 @@ const handlers: Handlers = {
     save({ ...stored, osNotifications: input.enabled });
     return input.enabled;
   },
+  getAllowCloudSandbox: () => load().allowCloudSandbox ?? true,
+  setAllowCloudSandbox: (input) => {
+    const stored = load();
+    save({ ...stored, allowCloudSandbox: input.enabled });
+    return input.enabled;
+  },
   getSuppressUpdateBanner: () => load().suppressUpdateBanner ?? false,
   setSuppressUpdateBanner: (input) => {
     const stored = load();
