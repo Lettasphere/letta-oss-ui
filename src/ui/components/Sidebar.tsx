@@ -92,6 +92,8 @@ function ConversationItem({
   const openChat = useAppStore((state) => state.openChat);
   const archiveConversation = useAppStore((state) => state.archiveConversation);
   const deleteConversation = useAppStore((state) => state.deleteConversation);
+  const [armedDelete, setArmedDelete] = useState(false);
+  const backend = useAppStore((state) => state.connection?.backend);
 
   return (
     <div
@@ -127,7 +129,7 @@ function ConversationItem({
           </span>
         )}
       </button>
-      <DropdownMenu.Root>
+      <DropdownMenu.Root onOpenChange={(open) => { if (!open) setArmedDelete(false); }}>
         <DropdownMenu.Trigger
           aria-label="Chat options"
           className="mr-1 hidden shrink-0 rounded-md p-1 text-muted hover:bg-ink-900/10 hover:text-ink-800 group-hover:block data-[state=open]:block outline-none"
@@ -155,20 +157,26 @@ function ConversationItem({
             >
               Archive
             </DropdownMenu.Item>
-            <DropdownMenu.Item
-              className={`${menuItem} text-error`}
-              onSelect={() => {
-                if (
-                  window.confirm(
-                    `Delete this conversation permanently? This cannot be undone.`,
-                  )
-                ) {
+            {backend === "cloud" && (
+              <DropdownMenu.Item
+                className={`${menuItem} text-error`}
+                onSelect={(event) => {
+                  if (!armedDelete) {
+                    // Two-step confirm INSIDE the menu (Agents Chat's async
+                    // Alert pattern): first click arms, second fires. No
+                    // window.confirm — a synchronous block inside this Radix
+                    // handler was the app's only use, and Harry saw "nothing
+                    // happens" (Dec 7). preventDefault keeps the menu open.
+                    event.preventDefault();
+                    setArmedDelete(true);
+                    return;
+                  }
                   void deleteConversation(conversation.id);
-                }
-              }}
-            >
-              Delete…
-            </DropdownMenu.Item>
+                }}
+              >
+                {armedDelete ? "Confirm delete — permanent" : "Delete…"}
+              </DropdownMenu.Item>
+            )}
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
