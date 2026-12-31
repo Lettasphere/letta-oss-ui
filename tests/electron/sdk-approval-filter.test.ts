@@ -1,33 +1,33 @@
-// Tripwire for the D03 SDK patch (patches/@letta-ai%2Fletta-agent-sdk@0.8.32.patch).
-// UN-MOCKED: this runs the real SDK against a fake socket, because the rest of
-// the suite mocks the SDK module and so can never see the patch become a no-op.
-// If an SDK change renames request.runtime or restructures the parse, the filter
-// would fail OPEN silently — the original defect back with a green build. This
-// test is what turns that into a red build.
-//
-// Mechanism under test: registerAppServerControlRequestHandler answers a
-// can_use_tool control request with THIS session's canUseTool unless the
-// request's runtime.conversation_id names another conversation (the patch).
+// Tripwire for the D03 SDK patch (patches/@letta-ai%2Fletta-agent-sdk@0.8.32.patch):
+// session-scoped approval ownership — a request is answered only by a session that has a
+// turn in flight (the 31 Dec device case: a same-conversation bystander on the phone answered
+// a desktop turn's Ask-first prompt inside the SDK, before any app hook ran), plus the
+// conversation filter and the pre-init guard (Uncia 18058).
+// UN-MOCKED: this runs the real SDK against a fake socket, because the rest of the suite
+// mocks the SDK module and so can never see the patch become a no-op.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
-
-const OWN = "conv-own";
-const OTHER = "conv-other";
 
 type Frame = Record<string, unknown> & { type?: string; request_id?: string };
 
-/** Stands in for the app-server: opens immediately, answers runtime_start, and
- * records everything the SDK sends so a test can assert what was answered. */
+/** Stands in for the app-server: opens immediately, answers setup requests, records
+ * everything the SDK sends, and can hold the runtime_start answer to keep the pre-init
+ * window open. */
 class FakeSocket {
   static latest: FakeSocket | null = null;
+  static holdRuntimeStart = false;
   readyState = 0;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
   readonly sent: Frame[] = [];
-  private listeners = new Map<string, Array<(event: unknown) => void>>();
+  /** The SDK session this socket belongs to (set by the test once created). */
+  session: unknown = null;
   started: Promise<void>;
+  heldStart: Frame | null = null;
+  private listeners = new Map<string, Array<(event: unknown) => void>>();
   private markStarted: () => void = () => {};
 
   constructor(public url: string) {
@@ -60,16 +60,26 @@ class FakeSocket {
     const frame = JSON.parse(data) as Frame;
     this.sent.push(frame);
     if (typeof frame.request_id !== "string") return;
-    // The server side of the session's setup: every request gets its response.
     const reply: Frame = { type: `${frame.type}_response`, request_id: frame.request_id, success: true };
     if (frame.type === "conversation_retrieve") {
       Object.assign(reply, { conversation: { id: OWN, agent_id: "agent-1" }, id: OWN, agent_id: "agent-1" });
     }
     if (frame.type === "runtime_start") {
       Object.assign(reply, { runtime: { agent_id: "agent-1", conversation_id: OWN } });
+      if (FakeSocket.holdRuntimeStart) {
+        this.heldStart = reply;
+        return;
+      }
       this.markStarted();
     }
     this.receive(reply);
+  }
+  /** Let a held runtime_start through — the pre-init window closes. */
+  releaseRuntimeStart(): void {
+    if (!this.heldStart) return;
+    this.receive(this.heldStart);
+    this.heldStart = null;
+    this.markStarted();
   }
   close(): void {
     this.readyState = 3;
@@ -87,53 +97,37 @@ function controlRequest(requestId: string, conversationId: string): Frame {
       subtype: "can_use_tool",
       tool_name: "Bash",
       tool_call_id: `call-${requestId}`,
-      input: { command: "uptime" },
+      input: { command: "echo probe > /tmp/x" },
     },
   };
 }
 
 const tick = (ms = 40): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const OWN = "conv-own";
+const OTHER = "conv-other";
 
-describe("SDK patch: a session answers only its own conversations' approval requests (D03)", () => {
-  // One real session for all three cases: the SDK's Linux sandbox probe blocks
-  // initialization synchronously for ~5 s, and the control handler is stateless
-  // per request, so sharing costs nothing and keeps the suite fast.
-  let client: LettaAgentClient;
-  let socket: FakeSocket;
-  const asked: string[] = [];
-  let realPath: string | undefined;
+// The SDK's Linux bubblewrap probe (spawnSync at init) blocks indefinitely inside a test
+// worker; it resolves bwrap from PATH. Take it off PATH for the session's lifetime.
+let realPath: string | undefined;
+
+describe("SDK patch: a session answers only approval requests for its own turn", () => {
+  let client: import("@letta-ai/letta-agent-sdk").LettaAgentClient;
 
   beforeAll(async () => {
-    // The SDK probes for bubblewrap at init with spawnSync; inside this test
-    // worker that probe blocks indefinitely. It resolves bwrap from PATH, so
-    // take it off PATH for the session's lifetime. Nothing else here spawns.
+    // Install integrity: a stale or partially patched SDK must fail loudly here, not
+    // silently in the cases below (bun's patch cache once served a copy missing the guard).
+    const resolvedDir = import.meta.resolve("@letta-ai/letta-agent-sdk").replace(/^file:\/\//, "").replace(/index\.js$/, "");
+    for (const file of ["index.js", "client-entry.js"]) {
+      const src = readFileSync(`${resolvedDir}${file}`, "utf8");
+      expect(src, `${file} must carry the session-scoped guard`).toMatch(/config\.hasInFlightTurn && !config\.hasInFlightTurn\(\)/);
+      expect(src, `${file} must carry the conversation filter`).toMatch(/request\.runtime\.conversation_id !== own\.conversation_id/);
+    }
     realPath = process.env.PATH;
     process.env.PATH = "/nonexistent";
-    client = new LettaAgentClient({
-      backend: "remote",
-      url: "ws://tripwire.invalid/app",
-      WebSocket: FakeSocket as never,
-    } as never);
-    const session = client.resumeSession(OWN, {
-      canUseTool: (
-        _toolName: string,
-        _toolInput: Record<string, unknown>,
-        context?: { requestId?: string; toolCallId?: string },
-      ) => {
-        asked.push(String(context?.requestId));
-        return Promise.resolve({ behavior: "allow", updatedInput: null, updatedPermissions: [] });
-      },
-    } as never);
-    // Initialization is lazy in the SDK; every operation (LD's recoverPendingApprovals,
-    // send) awaits it. Drive the SDK's own initialize(): the socket opens, the
-    // conversation_retrieve / runtime_start / app_server_info round-trips run against
-    // the fake, and this.runtime — the value the patched handler reads — is set.
-    await (session as unknown as { initialize(): Promise<void> }).initialize();
-    socket = FakeSocket.latest!;
-    await socket.started;
   }, 20000);
 
   afterAll(async () => {
+    FakeSocket.holdRuntimeStart = false;
     if (realPath !== undefined) process.env.PATH = realPath;
     await client?.close();
     FakeSocket.latest = null;
@@ -142,22 +136,43 @@ describe("SDK patch: a session answers only its own conversations' approval requ
   // The SDK answers with client.input({ runtime, payload: { kind: "approval_response", request_id, decision } }):
   // the original id rides inside the payload, not at the top of the frame.
   function responsesFor(requestId: string): Frame[] {
-    return socket.sent.filter((f) => {
-      const payload = f.payload as { kind?: string; request_id?: string } | undefined;
+    return (FakeSocket.latest!.sent as Array<{ payload?: { kind?: string; request_id?: string } }>).filter((f) => {
+      const payload = f.payload;
       return payload?.kind === "approval_response" && payload.request_id === requestId;
     });
   }
 
-  it("a request scoped to ANOTHER conversation is ignored — no callback, no response sent", async () => {
-    asked.length = 0;
-    socket.receive(controlRequest("perm-foreign", OTHER));
+  async function sessionWithSpy(opts: { hold?: boolean } = {}): Promise<{ asked: string[]; socket: FakeSocket; session: { send(text: string, o?: { otid: string }): Promise<void> } }> {
+    const asked: string[] = [];
+    FakeSocket.holdRuntimeStart = Boolean(opts.hold);
+    client = new LettaAgentClient({
+      backend: "remote",
+      url: "ws://tripwire.invalid/app",
+      WebSocket: FakeSocket as never,
+    } as never);
+    const session = client.resumeSession(OWN, {
+      canUseTool: (_toolName: string, _input: Record<string, unknown>, context?: { requestId?: string; toolCallId?: string }) => {
+        asked.push(String(context?.requestId));
+        return Promise.resolve({ behavior: "allow", updatedInput: null, updatedPermissions: [] });
+      },
+    } as never) as unknown as { send(text: string, o?: { otid: string }): Promise<void> };
+    // Initialization is lazy in the SDK. Drive its own initialize() so the socket opens and
+    // the runtime_start round-trip sets this.runtime — the value the patched handler reads.
+    // With hold, initialize() is left pending inside the pre-init window (handler registered,
+    // runtime not yet set) so a request can be injected there.
+    const init = (session as unknown as { initialize(): Promise<void> }).initialize();
+    if (!opts.hold) await init;
+    const socket = FakeSocket.latest;
+    if (!socket) throw new Error("SDK did not open a socket");
+    socket.session = session;
+    if (!opts.hold) await socket.started;
     await tick();
-    expect(asked).toEqual([]);
-    expect(responsesFor("perm-foreign")).toEqual([]);
-  });
+    return { asked, socket, session };
+  }
 
-  it("a request scoped to THIS conversation is answered — callback, then a response on the wire", async () => {
-    asked.length = 0;
+  it("a request for THIS conversation is answered when this session has a turn in flight — callback, then a response on the wire", async () => {
+    const { asked, socket, session } = await sessionWithSpy();
+    await session.send("a turn, please", { otid: "otid-own" });
     socket.receive(controlRequest("perm-own", OWN));
     await tick();
     expect(asked).toEqual(["perm-own"]);
@@ -167,8 +182,36 @@ describe("SDK patch: a session answers only its own conversations' approval requ
     expect(sent[0]?.runtime).toEqual({ agent_id: "agent-1", conversation_id: OWN });
   });
 
+  it("the 31 Dec device case: a request for THIS conversation while this session has NO turn in flight is ignored — the same-conversation bystander", async () => {
+    const { asked, socket } = await sessionWithSpy();
+    socket.receive(controlRequest("perm-bystander", OWN));
+    await tick();
+    expect(asked).toEqual([]);
+    expect(responsesFor("perm-bystander")).toEqual([]);
+  });
+
+  it("a request scoped to ANOTHER conversation is ignored — no callback, no response sent, even with a turn in flight", async () => {
+    const { asked, socket, session } = await sessionWithSpy();
+    await session.send("a turn, please", { otid: "otid-f" });
+    socket.receive(controlRequest("perm-foreign", OTHER));
+    await tick();
+    expect(asked).toEqual([]);
+    expect(responsesFor("perm-foreign")).toEqual([]);
+  });
+
+  it("pre-init: a request with a concrete foreign scope arriving before this.runtime is set is ignored (Uncia 18058)", async () => {
+    const { asked, socket } = await sessionWithSpy({ hold: true });
+    socket.receive(controlRequest("perm-preinit", OTHER));
+    await tick();
+    expect(asked).toEqual([]);
+    expect(responsesFor("perm-preinit")).toEqual([]);
+    socket.releaseRuntimeStart();
+    await socket.started;
+  });
+
   it("the two together: a foreign request leaves the own one untouched", async () => {
-    asked.length = 0;
+    const { asked, socket, session } = await sessionWithSpy();
+    await session.send("a turn, please", { otid: "otid-own2" });
     socket.receive(controlRequest("perm-foreign-2", OTHER));
     await tick();
     socket.receive(controlRequest("perm-own-2", OWN));
