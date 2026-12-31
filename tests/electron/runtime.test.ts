@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
     computer: string | null;
     changes: string[];
     reject: boolean;
+    /** How many messages were dispatched — a rejected mode push must prevent the first one. */
+    sent: number;
     canUseTool: (toolName: string, toolInput: Record<string, unknown>, context?: Record<string, unknown>) => Promise<unknown>;
   }[],
   rows: [] as unknown[],
@@ -45,12 +47,15 @@ vi.mock("@letta-ai/letta-agent-sdk", () => ({
         computer: opts.computer?.deviceId ?? null,
         changes: [] as string[],
         reject: false,
+        sent: 0,
         canUseTool: opts.canUseTool,
       };
       state.sessions.push(record);
       return {
         recoverPendingApprovals: async () => {},
-        send: async () => {},
+        send: async () => {
+          record.sent += 1;
+        },
         // Never yields: the turn stays active so permission updates have a target.
         stream: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }),
         abort: async () => {},
@@ -171,21 +176,67 @@ describe("permission scope (D02)", () => {
   it("a change from one chat never reaches another running session", async () => {
     await twoRunningChats();
     await runtime.applyPermissionMode("conv-a");
-    expect(state.sessions[0]?.changes).toEqual(["unrestricted"]);
-    expect(state.sessions[1]?.changes).toEqual([]);
+    // Each turn pushed the mode at its own start ("standard"); only chat A's
+    // session then received the explicit change.
+    expect(state.sessions[0]?.changes).toEqual(["standard", "unrestricted"]);
+    expect(state.sessions[1]?.changes).toEqual(["standard"]);
   });
 
   it("without a chat it is a future default only", async () => {
     await twoRunningChats();
     await runtime.applyPermissionMode();
-    expect(state.sessions.flatMap((s) => s.changes)).toEqual([]);
+    // Only the turn-start pushes; the mode-less change reached neither session.
+    expect(state.sessions.flatMap((s) => s.changes)).toEqual(["standard", "standard"]);
   });
 
   it("a rejected update is reported, not swallowed", async () => {
     await twoRunningChats();
     state.sessions[0]!.reject = true;
     await expect(runtime.applyPermissionMode("conv-a")).rejects.toThrow(/Couldn't apply permission mode/);
-    expect(state.sessions[1]?.changes).toEqual([]);
+    expect(state.sessions[1]?.changes).toEqual(["standard"]);
+  });
+});
+
+describe("permission mode at turn start (31 Dec)", () => {
+  // The stored device state is shared per agent and last-writer-wins; a session
+  // created with a mode can still run under a different stored state. The chip
+  // must be applied to the turn's own session before the first message.
+  async function twoRunningChats(): Promise<void> {
+    await connectWith("local", "local");
+    for (const agentId of ["a", "b"]) {
+      await runtime.sendMessage({ agentId, conversationId: null, text: "fixture", otid: agentId, cwd: "/f" });
+    }
+  }
+
+  it("a new turn pushes the conversation's permission mode to its own session before dispatching", async () => {
+    state.permission = "standard";
+    await twoRunningChats();
+    // runTurn is fire-and-forget; let each turn reach its dispatch.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(state.sessions.map((s) => s.changes)).toEqual([["standard"], ["standard"]]);
+    expect(state.sessions.map((s) => s.sent)).toEqual([1, 1]);
+  });
+
+  it("a rejected push fails the turn and the message is never dispatched", async () => {
+    state.permission = "standard";
+    await connectWith("local", "local");
+    state.sessions.length = 0;
+    // Make the NEXT created session reject its first changeDeviceState.
+    const orig = state.clients[state.clients.length - 1] as unknown as { resumeSession: (id: string, opts: unknown) => { changeDeviceState: (u: { permissionMode: string }) => Promise<void> } };
+    const inner = orig.resumeSession.bind(orig);
+    orig.resumeSession = (id: string, opts: unknown) => {
+      const session = inner(id, opts);
+      session.changeDeviceState = async () => {
+        throw new Error("fixture rejected");
+      };
+      return session;
+    };
+    const events: Array<{ type: string; error?: string }> = [];
+    runtime.initRuntime((event) => events.push(event));
+    await runtime.sendMessage({ agentId: "a", conversationId: null, text: "fixture", otid: "a", cwd: "/f" });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(state.sessions[state.sessions.length - 1]?.sent).toBe(0);
+    expect(events.some((e) => e.type === "turn.finished" && /fixture rejected/.test(e.error ?? ""))).toBe(true);
   });
 });
 
