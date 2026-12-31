@@ -1,8 +1,16 @@
 diff --git a/dist/client-entry.js b/dist/client-entry.js
-index 0d38d94..7816e61 100644
+index 0d38d94..efa8652 100644
 --- a/dist/client-entry.js
 +++ b/dist/client-entry.js
-@@ -14728,6 +14728,13 @@ function registerAppServerControlRequestHandler(config) {
+@@ -13928,6 +13928,7 @@ class RemoteClientSessionCore {
+         this.structuredValue = checked.value;
+       }
+     });
++    this.__hasInFlightTurn = () => this.turns.hasInFlightTurn();
+     this.turns = new RemoteTurnCoordinator({
+       label: config.label,
+       requestTimeoutMs: config.requestTimeoutMs,
+@@ -14728,6 +14729,13 @@ function registerAppServerControlRequestHandler(config) {
      const request = parseToolApprovalRequest(message, config.getRuntime());
      if (!request)
        return;
@@ -16,49 +24,39 @@ index 0d38d94..7816e61 100644
      const cached = approvals.get(request.key);
      if (cached) {
        if (cached.sent) {
-@@ -14903,6 +14910,7 @@ class AppServerSession extends RemoteClientSessionCore {
-       requestTimeoutMs: remoteOptions.requestTimeoutMs
-     });
-     this.remoteOptions = remoteOptions;
-+    this.remoteOptions.__hasInFlightTurn = () => this.turns.hasInFlightTurn();
-     const tools = mode.options.tools;
-     for (const tool of tools ?? []) {
-       this.externalTools.set(tool.name, tool);
 @@ -14933,7 +14941,8 @@ class AppServerSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
 -      getOptions: () => this.currentOptions()
 +      getOptions: () => this.currentOptions(),
-+      ...(this.remoteOptions && this.remoteOptions.__hasInFlightTurn ? { hasInFlightTurn: this.remoteOptions.__hasInFlightTurn } : {})
++      ...(this.__hasInFlightTurn ? { hasInFlightTurn: this.__hasInFlightTurn } : {})
      });
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));
-@@ -15942,7 +15951,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
-       const availableTools = tools === undefined && mcpToolNames.length === 0 ? undefined : [...tools ?? [], ...mcpToolNames];
-       return {
-         controller: new AppServerRuntimeController(client, {
--          requestTimeoutMs: this.cloudOptions.requestTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS
-+          requestTimeoutMs: this.cloudOptions.requestTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
-+          __hasInFlightTurn: () => this.turns.hasInFlightTurn()
-         }, allowedTools, clientToolset),
-         runtime: response.runtime,
-         model: typeof response.agent?.model === "string" ? response.agent.model : typeof response.conversation?.model === "string" ? response.conversation.model : "",
-@@ -16017,7 +16027,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
+@@ -16017,7 +16026,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
 -      getOptions: () => this.currentOptions()
 +      getOptions: () => this.currentOptions(),
-+      ...(this.remoteOptions && this.remoteOptions.__hasInFlightTurn ? { hasInFlightTurn: this.remoteOptions.__hasInFlightTurn } : {})
++      ...(this.__hasInFlightTurn ? { hasInFlightTurn: this.__hasInFlightTurn } : {})
      });
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));
 diff --git a/dist/index.js b/dist/index.js
-index 8653511..cdb88f5 100644
+index 8653511..93b5aaf 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -14786,6 +14786,13 @@ function registerAppServerControlRequestHandler(config) {
+@@ -13986,6 +13986,7 @@ class RemoteClientSessionCore {
+         this.structuredValue = checked.value;
+       }
+     });
++    this.__hasInFlightTurn = () => this.turns.hasInFlightTurn();
+     this.turns = new RemoteTurnCoordinator({
+       label: config.label,
+       requestTimeoutMs: config.requestTimeoutMs,
+@@ -14786,6 +14787,13 @@ function registerAppServerControlRequestHandler(config) {
      const request = parseToolApprovalRequest(message, config.getRuntime());
      if (!request)
        return;
@@ -72,41 +70,23 @@ index 8653511..cdb88f5 100644
      const cached = approvals.get(request.key);
      if (cached) {
        if (cached.sent) {
-@@ -14961,6 +14968,7 @@ class AppServerSession extends RemoteClientSessionCore {
-       requestTimeoutMs: remoteOptions.requestTimeoutMs
-     });
-     this.remoteOptions = remoteOptions;
-+    this.remoteOptions.__hasInFlightTurn = () => this.turns.hasInFlightTurn();
-     const tools = mode.options.tools;
-     for (const tool of tools ?? []) {
-       this.externalTools.set(tool.name, tool);
 @@ -14991,7 +14999,8 @@ class AppServerSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
 -      getOptions: () => this.currentOptions()
 +      getOptions: () => this.currentOptions(),
-+      ...(this.remoteOptions && this.remoteOptions.__hasInFlightTurn ? { hasInFlightTurn: this.remoteOptions.__hasInFlightTurn } : {})
++      ...(this.__hasInFlightTurn ? { hasInFlightTurn: this.__hasInFlightTurn } : {})
      });
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));
-@@ -16000,7 +16009,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
-       const availableTools = tools === undefined && mcpToolNames.length === 0 ? undefined : [...tools ?? [], ...mcpToolNames];
-       return {
-         controller: new AppServerRuntimeController(client, {
--          requestTimeoutMs: this.cloudOptions.requestTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS
-+          requestTimeoutMs: this.cloudOptions.requestTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
-+          __hasInFlightTurn: () => this.turns.hasInFlightTurn()
-         }, allowedTools, clientToolset),
-         runtime: response.runtime,
-         model: typeof response.agent?.model === "string" ? response.agent.model : typeof response.conversation?.model === "string" ? response.conversation.model : "",
-@@ -16075,7 +16085,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
+@@ -16075,7 +16084,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
 -      getOptions: () => this.currentOptions()
 +      getOptions: () => this.currentOptions(),
-+      ...(this.remoteOptions && this.remoteOptions.__hasInFlightTurn ? { hasInFlightTurn: this.remoteOptions.__hasInFlightTurn } : {})
++      ...(this.__hasInFlightTurn ? { hasInFlightTurn: this.__hasInFlightTurn } : {})
      });
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));

@@ -121,6 +121,11 @@ describe("SDK patch: a session answers only approval requests for its own turn",
       const src = readFileSync(`${resolvedDir}${file}`, "utf8");
       expect(src, `${file} must carry the session-scoped guard`).toMatch(/config\.hasInFlightTurn && !config\.hasInFlightTurn\(\)/);
       expect(src, `${file} must carry the conversation filter`).toMatch(/request\.runtime\.conversation_id !== own\.conversation_id/);
+      // The predicate must reach BOTH registration sites (remote and cloud session) from the
+      // core constructor — the first wiring only reached the remote one, and the phone app
+      // (cloud backend) kept answering.
+      expect(src.match(/hasInFlightTurn: this\.__hasInFlightTurn/g) ?? [], `${file}: both registrations wired`).toHaveLength(2);
+      expect(src, `${file}: core wiring`).toMatch(/this\.__hasInFlightTurn = \(\) => this\.turns\.hasInFlightTurn\(\)/);
     }
     realPath = process.env.PATH;
     process.env.PATH = "/nonexistent";
