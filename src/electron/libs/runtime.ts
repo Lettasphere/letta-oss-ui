@@ -63,6 +63,8 @@ type Turn = {
   flushTimer: NodeJS.Timeout | null;
   stopped: boolean;
   finished: boolean;
+  /** The chip's mode when the turn was created — the value its session was created with. */
+  permissionMode: ReturnType<typeof getPermissionMode>;
   /** Wall-clock of the last stream event — the zombie-watchdog's input.
    *  A turn producing NOTHING for STALL_MS is a wedged stream, not work. */
   lastEventAt: number;
@@ -744,6 +746,16 @@ async function runTurn(
     // A conversation left waiting on an approval (for example, the app quit
     // mid-turn) stays wedged until the runtime re-drives it through canUseTool.
     await turn.session.recoverPendingApprovals({ timeoutMs: 5_000 }).catch(() => undefined);
+    // The chip must be true for the turn it labels. The SDK sends the session's
+    // permission mode at runtime start, but the turn runs under the
+    // conversation's stored permission state (per conversation, not per agent:
+    // getPermissionModeScopeKey), which can already differ — any client can
+    // write it, and the SDK-matrix check on 31 Dec showed a session created
+    // with a mode does not itself change it. Apply the conversation's mode to
+    // this session explicitly before the first message is dispatched; a
+    // rejected push fails the turn through the normal path instead of running
+    // under a mode the user did not choose.
+    await turn.session.changeDeviceState({ permissionMode: turn.permissionMode });
     await turn.session.send(wireContent(text, attachments), { otid });
 
     for await (const message of turn.session.stream()) {
@@ -832,6 +844,9 @@ export async function sendMessage(input: SendMessageInput): Promise<Conversation
   };
   conversations.set(conversation.id, conversation);
 
+  // The chip's mode at the moment the turn is created — the value its session is
+  // created with and the value pushed before the first message is dispatched.
+  const permissionMode = getPermissionMode();
   const turn: Turn = {
     conversationId: conversation.id,
     agentId: conversation.agentId,
@@ -842,10 +857,13 @@ export async function sendMessage(input: SendMessageInput): Promise<Conversation
     flushTimer: null,
     stopped: false,
     finished: false,
+    // Captured at creation so a settings change a tick later cannot relabel a
+    // turn the user already sent under another mode.
+    permissionMode,
     lastEventAt: Date.now(),
     session: sdk.resumeSession(conversation.id, {
       cwd: input.cwd,
-      permissionMode: getPermissionMode(),
+      permissionMode,
       ...(input.model ? { model: input.model } : {}),
       // computer overrides are only valid on cloud sessions (the SDK rejects
       // them on local/remote clients). In private/local mode execution is
