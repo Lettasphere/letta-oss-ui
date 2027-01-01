@@ -670,6 +670,29 @@ function issuedByTurn(turn: Turn, toolCallId: string): boolean {
   );
 }
 
+/**
+ * A pending approval replayed by recoverPendingApprovals at turn start carries
+ * a tool call from the interrupted turn, which only history holds. Bounded on
+ * purpose: only the last 20 messages are read, so a tool call older than that
+ * abstains (stays unanswered; the server re-emits the request on the next
+ * recovery) rather than paging unbounded history here. Port of Agents Chat
+ * desktop's fix (coda/agents-chat cf10dfe).
+ */
+async function issuedInHistory(turn: Turn, toolCallId: string): Promise<boolean> {
+  try {
+    const sdk = await ensureClient();
+    const page = await sdk.conversations.listMessages(turn.conversationId, {
+      limit: 20,
+      order: "desc",
+    });
+    return projectHistory(page.messages).some(
+      (row) => row.kind === "tool_call" && row.toolCallId === toolCallId,
+    );
+  } catch {
+    return false;
+  }
+}
+
 function flushRows(turn: Turn): void {
   if (turn.flushTimer) {
     clearTimeout(turn.flushTimer);
@@ -887,14 +910,30 @@ export async function sendMessage(input: SendMessageInput): Promise<Conversation
             // not assumed, so a real approval class without the id is noticed.
             console.warn(`[runtime] approval without toolCallId; treating as this turn's (${toolName})`);
           } else if (!issuedByTurn(turn, toolCallId)) {
-            // The tool_call row precedes its approval on the stream, so an own
-            // request is already in the transcript. Re-check once after a
-            // macrotask before abstaining: if that order ever failed, both
-            // hooks would abstain and the approval would hang. One tick on a
-            // foreign request is cheap; a deadlock is not.
-            setTimeout(() => {
-              if (issuedByTurn(turn, toolCallId)) ask();
-            }, 0);
+            // Not in this turn's live stream. It may still be this
+            // conversation's own: a pending approval replayed by
+            // recoverPendingApprovals at turn start carries a tool call from
+            // the interrupted turn, which only history holds (the restart
+            // wedge: without this the replay was abstained, the server stayed
+            // blocked on pending approvals, and every later send queued behind
+            // it). Check history, then re-check once after a macrotask (the
+            // stream order can land the row a tick late; both hooks abstaining
+            // would hang the approval). Foreign requests stay unanswered —
+            // never denied here.
+            void issuedInHistory(turn, toolCallId).then((inHistory) => {
+              // The history lookup outlives the turn when the turn finishes
+              // while listMessages is in flight; asking then would put a card
+              // on a turn that no longer exists.
+              if (turn.finished) return;
+              if (inHistory) {
+                ask();
+                return;
+              }
+              setTimeout(() => {
+                if (turn.finished) return;
+                if (issuedByTurn(turn, toolCallId)) ask();
+              }, 0);
+            });
             return;
           }
           ask();
