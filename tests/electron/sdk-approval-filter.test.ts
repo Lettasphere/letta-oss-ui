@@ -127,6 +127,9 @@ describe("SDK patch: a session answers only approval requests for its own turn",
       expect(src.match(/hasInFlightTurn: this\.__hasInFlightTurn/g) ?? [], `${file}: both registrations wired`).toHaveLength(2);
       expect(src, `${file}: core wiring`).toMatch(/this\.__hasInFlightTurn = \(\) => this\.turns\.hasInFlightTurn\(\) \|\| this\.__recoveryInFlight/);
       expect(src, `${file}: recovery window`).toMatch(/this\.__recoveryInFlight = true/);
+      // The window must close the moment the recovery resolves — a timer tail left an
+      // idle session answering foreign requests (Uncia on #122/#34).
+      expect(src, `${file}: no grace tail`).toMatch(/finally \{\n\s*this\.__recoveryInFlight = false;\n\s*\}/);
     }
     realPath = process.env.PATH;
     process.env.PATH = "/nonexistent";
@@ -224,6 +227,15 @@ describe("SDK patch: a session answers only approval requests for its own turn",
     await tick();
     expect(asked).toEqual(["perm-recovered"]);
     expect(responsesFor("perm-recovered")).toHaveLength(1);
+  });
+
+  it("no grace tail: once the recovery has resolved, an idle session ignores a request again (Uncia on #122/#34)", async () => {
+    const { asked, socket, session } = await sessionWithSpy();
+    await (session as unknown as { recoverPendingApprovals(): Promise<unknown> }).recoverPendingApprovals();
+    socket.receive(controlRequest("perm-after-recovery", OWN));
+    await tick();
+    expect(asked).toEqual([]);
+    expect(responsesFor("perm-after-recovery")).toEqual([]);
   });
 
   it("the two together: a foreign request leaves the own one untouched", async () => {
