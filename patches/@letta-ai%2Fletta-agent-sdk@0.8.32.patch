@@ -1,16 +1,36 @@
 diff --git a/dist/client-entry.js b/dist/client-entry.js
-index 0d38d94..efa8652 100644
+index 0d38d94..d413d07 100644
 --- a/dist/client-entry.js
 +++ b/dist/client-entry.js
-@@ -13928,6 +13928,7 @@ class RemoteClientSessionCore {
+@@ -13928,6 +13928,8 @@ class RemoteClientSessionCore {
          this.structuredValue = checked.value;
        }
      });
-+    this.__hasInFlightTurn = () => this.turns.hasInFlightTurn();
++    this.__recoveryInFlight = false;
++    this.__hasInFlightTurn = () => this.turns.hasInFlightTurn() || this.__recoveryInFlight;
      this.turns = new RemoteTurnCoordinator({
        label: config.label,
        requestTimeoutMs: config.requestTimeoutMs,
-@@ -14728,6 +14729,13 @@ function registerAppServerControlRequestHandler(config) {
+@@ -14185,7 +14187,17 @@ class RemoteClientSessionCore {
+     if (!this.controller || !this.runtime) {
+       throw new Error("Session is not initialized");
+     }
+-    return this.controller.recoverPendingApprovals(this.runtime, options);
++    // A recovered approval is replayed to a session with no turn in flight; the
++    // ownership guard must let it through while the recovery runs, and for a
++    // short grace after in case the replay lands behind the sync response.
++    this.__recoveryInFlight = true;
++    try {
++      return await this.controller.recoverPendingApprovals(this.runtime, options);
++    } finally {
++      setTimeout(() => {
++        this.__recoveryInFlight = false;
++      }, 2000);
++    }
+   }
+   async removeQueuedMessage(itemId) {
+     if (typeof itemId !== "string" || itemId.trim().length === 0) {
+@@ -14728,6 +14740,13 @@ function registerAppServerControlRequestHandler(config) {
      const request = parseToolApprovalRequest(message, config.getRuntime());
      if (!request)
        return;
@@ -24,7 +44,7 @@ index 0d38d94..efa8652 100644
      const cached = approvals.get(request.key);
      if (cached) {
        if (cached.sent) {
-@@ -14933,7 +14941,8 @@ class AppServerSession extends RemoteClientSessionCore {
+@@ -14933,7 +14952,8 @@ class AppServerSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
@@ -34,7 +54,7 @@ index 0d38d94..efa8652 100644
      });
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));
-@@ -16017,7 +16026,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
+@@ -16017,7 +16037,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
@@ -45,18 +65,38 @@ index 0d38d94..efa8652 100644
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));
 diff --git a/dist/index.js b/dist/index.js
-index 8653511..93b5aaf 100644
+index 8653511..0f2995c 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -13986,6 +13986,7 @@ class RemoteClientSessionCore {
+@@ -13986,6 +13986,8 @@ class RemoteClientSessionCore {
          this.structuredValue = checked.value;
        }
      });
-+    this.__hasInFlightTurn = () => this.turns.hasInFlightTurn();
++    this.__recoveryInFlight = false;
++    this.__hasInFlightTurn = () => this.turns.hasInFlightTurn() || this.__recoveryInFlight;
      this.turns = new RemoteTurnCoordinator({
        label: config.label,
        requestTimeoutMs: config.requestTimeoutMs,
-@@ -14786,6 +14787,13 @@ function registerAppServerControlRequestHandler(config) {
+@@ -14243,7 +14245,17 @@ class RemoteClientSessionCore {
+     if (!this.controller || !this.runtime) {
+       throw new Error("Session is not initialized");
+     }
+-    return this.controller.recoverPendingApprovals(this.runtime, options);
++    // A recovered approval is replayed to a session with no turn in flight; the
++    // ownership guard must let it through while the recovery runs, and for a
++    // short grace after in case the replay lands behind the sync response.
++    this.__recoveryInFlight = true;
++    try {
++      return await this.controller.recoverPendingApprovals(this.runtime, options);
++    } finally {
++      setTimeout(() => {
++        this.__recoveryInFlight = false;
++      }, 2000);
++    }
+   }
+   async removeQueuedMessage(itemId) {
+     if (typeof itemId !== "string" || itemId.trim().length === 0) {
+@@ -14786,6 +14798,13 @@ function registerAppServerControlRequestHandler(config) {
      const request = parseToolApprovalRequest(message, config.getRuntime());
      if (!request)
        return;
@@ -70,7 +110,7 @@ index 8653511..93b5aaf 100644
      const cached = approvals.get(request.key);
      if (cached) {
        if (cached.sent) {
-@@ -14991,7 +14999,8 @@ class AppServerSession extends RemoteClientSessionCore {
+@@ -14991,7 +15010,8 @@ class AppServerSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,
@@ -80,7 +120,7 @@ index 8653511..93b5aaf 100644
      });
      if (this.externalTools.size > 0) {
        this.removeExternalToolHandler = client.onExternalToolCall(createExternalToolCallHandler(this.externalTools));
-@@ -16075,7 +16084,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
+@@ -16075,7 +16095,8 @@ class CloudEnvironmentSession extends RemoteClientSessionCore {
      this.removeControlRequestHandler = registerAppServerControlRequestHandler({
        client,
        getRuntime: () => this.runtime,

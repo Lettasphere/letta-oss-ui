@@ -125,7 +125,8 @@ describe("SDK patch: a session answers only approval requests for its own turn",
       // core constructor — the first wiring only reached the remote one, and the phone app
       // (cloud backend) kept answering.
       expect(src.match(/hasInFlightTurn: this\.__hasInFlightTurn/g) ?? [], `${file}: both registrations wired`).toHaveLength(2);
-      expect(src, `${file}: core wiring`).toMatch(/this\.__hasInFlightTurn = \(\) => this\.turns\.hasInFlightTurn\(\)/);
+      expect(src, `${file}: core wiring`).toMatch(/this\.__hasInFlightTurn = \(\) => this\.turns\.hasInFlightTurn\(\) \|\| this\.__recoveryInFlight/);
+      expect(src, `${file}: recovery window`).toMatch(/this\.__recoveryInFlight = true/);
     }
     realPath = process.env.PATH;
     process.env.PATH = "/nonexistent";
@@ -212,6 +213,17 @@ describe("SDK patch: a session answers only approval requests for its own turn",
     expect(responsesFor("perm-preinit")).toEqual([]);
     socket.releaseRuntimeStart();
     await socket.started;
+  });
+
+  it("a recovered approval — replayed to a session with NO turn in flight while recoverPendingApprovals runs — is answered (Uncia on #43: the owner's own pending approval must not be dropped)", async () => {
+    const { asked, socket, session } = await sessionWithSpy();
+    const recovering = (session as unknown as { recoverPendingApprovals(): Promise<unknown> }).recoverPendingApprovals();
+    // The replay arrives during the recovery, before it resolves.
+    socket.receive(controlRequest("perm-recovered", OWN));
+    await recovering;
+    await tick();
+    expect(asked).toEqual(["perm-recovered"]);
+    expect(responsesFor("perm-recovered")).toHaveLength(1);
   });
 
   it("the two together: a foreign request leaves the own one untouched", async () => {
