@@ -72,10 +72,46 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-assets
-          merge-multiple: true
+          # NOT merged: the two mac jobs each write a latest-mac.yml, and a flat
+          # merge lets the last one win — Apple-silicon users then auto-update
+          # to the Intel build under Rosetta (0.4.5; 0.4.4 had it the other way
+          # round). They are merged into one manifest below instead.
+          merge-multiple: false
 
-      - name: List Release Assets
+      - name: Merge mac update manifests
         run: |
+          python3 - <<'PY'
+          import glob, re, pathlib
+          # Intel first, so the top-level (legacy) fields point at the x64 build.
+          manifests = sorted(glob.glob("release-assets/*/latest-mac.yml"), key=lambda p: ("arm64" in p, p))
+          if len(manifests) < 2:
+              print(f"{len(manifests)} mac manifest(s); nothing to merge")
+              raise SystemExit(0)
+          files, head = [], None
+          for path in manifests:
+              text = pathlib.Path(path).read_text()
+              m = re.search(r"^files:\n((?:  - .*\n(?:    .*\n?)*)+)", text, re.M)
+              if not m:
+                  raise SystemExit(f"no files block in {path}")
+              files.append(m.group(1).rstrip("\n"))
+              if head is None:
+                  head = text[: m.start()].rstrip("\n")
+              print(f"{path}: {m.group(1).count('  - url:')} file(s)")
+          merged = head + "\nfiles:\n" + "\n".join(files) + "\n"
+          pathlib.Path("release-assets/latest-mac.merged.yml").write_text(merged)
+          print(merged)
+          PY
+
+      - name: Flatten release assets
+        run: |
+          # Move every asset up beside the merged manifest; the per-job
+          # latest-mac.yml copies are replaced by the merged one.
+          find release-assets -mindepth 2 -type f ! -name 'latest-mac.yml' -exec mv {} release-assets/ \;
+          if [ -f release-assets/latest-mac.merged.yml ]; then
+            mv release-assets/latest-mac.merged.yml release-assets/latest-mac.yml
+            rm -f release-assets/*/latest-mac.yml
+          fi
+          find release-assets -mindepth 1 -type d -empty -delete
           echo "Release assets:"
           ls -la release-assets/
 
