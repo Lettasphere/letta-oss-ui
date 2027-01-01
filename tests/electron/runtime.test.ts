@@ -18,6 +18,14 @@ const state = vi.hoisted(() => ({
     canUseTool: (toolName: string, toolInput: Record<string, unknown>, context?: Record<string, unknown>) => Promise<unknown>;
   }[],
   rows: [] as unknown[],
+  /** History pages listMessages returns (one entry per call). */
+  messages: [] as { rows: { kind: string; toolCallId: string }[] }[],
+  /** When set, listMessages waits on it (the lookup outlives the turn). */
+  gate: null as Promise<void> | null,
+  /** Makes the fake stream finish at once, so the turn ends. */
+  endStream: false,
+  /** Replays a request from inside recoverPendingApprovals — the server's shape at turn start. */
+  onRecover: (async () => {}) as (ctx: { canUseTool: (toolName: string, toolInput: Record<string, unknown>, context?: Record<string, unknown>) => Promise<unknown> }) => Promise<void>,
 }));
 
 vi.mock("@letta-ai/letta-agent-sdk", () => ({
@@ -35,6 +43,10 @@ vi.mock("@letta-ai/letta-agent-sdk", () => ({
         agent_id: agentId,
         summary: "fixture",
       }),
+      listMessages: async () => {
+        if (state.gate) await state.gate;
+        return { messages: state.messages };
+      },
     };
     resumeSession(
       _id: string,
@@ -49,10 +61,17 @@ vi.mock("@letta-ai/letta-agent-sdk", () => ({
       };
       state.sessions.push(record);
       return {
-        recoverPendingApprovals: async () => {},
+        recoverPendingApprovals: async () => {
+          await state.onRecover({ canUseTool: record.canUseTool });
+        },
         send: async () => {},
         // Never yields: the turn stays active so permission updates have a target.
-        stream: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }),
+        // endStream makes the stream finish at once (the turn ends), for the
+        // tests that need a request answered after the turn is gone.
+        stream: () =>
+          state.endStream
+            ? { [Symbol.asyncIterator]: () => ({ next: async () => ({ done: true, value: undefined }) }) }
+            : { [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) },
         abort: async () => {},
         changeDeviceState: async ({ permissionMode }: { permissionMode: string }) => {
           record.changes.push(permissionMode);
@@ -89,7 +108,8 @@ vi.mock("../../src/electron/libs/settings", () => ({
 vi.mock("../../src/electron/libs/transcript", () => ({
   describeError: (error: unknown) => String(error),
   mergeHistory: () => [],
-  projectHistory: () => [],
+  projectHistory: (messages: { rows: { kind: string; toolCallId: string }[] }[]) =>
+    messages.flatMap((m) => m.rows),
   toChatRow: () => ({}),
 }));
 vi.mock("../../src/electron/libs/attachments", () => ({ wireContent: (text: string) => text }));
@@ -105,7 +125,8 @@ function configure(executionMode: string, backend: string, serverUrl = ""): void
 // a harmless cloud-only config, then every test settles that eager connect
 // and measures its OWN connect as a delta.
 beforeEach(() => {
-  Object.assign(state, { starts: 0, control: [], clients: [], sessions: [], permission: "standard", rows: [] });
+  Object.assign(state, { starts: 0, control: [], clients: [], sessions: [], permission: "standard", rows: [], messages: [], gate: null, endStream: false });
+  state.onRecover = async () => {};
   configure("cloud-only", "cloud");
   runtime.initRuntime(() => {});
 });
@@ -230,6 +251,76 @@ describe("approval ownership (D03)", () => {
     runtime.respondApproval("conv-b", "perm-a", { behavior: "deny", message: "no" });
     // Left unanswered, never denied: the owning turn's hook answers it.
     expect(await settles(foreign)).toBe("pending");
+  });
+
+  it("a pending approval replayed during recovery is shown and answerable — its tool call is in history, not the new turn's stream (the restart wedge)", async () => {
+    events.length = 0;
+    runtime.initRuntime((event) => events.push(event));
+    await connectWith("local", "local");
+    // The interrupted turn's tool call is in this conversation's history; the
+    // new turn's accumulator is empty when recoverPendingApprovals replays the
+    // pending request into this turn's hook, before send().
+    state.rows = [];
+    state.messages = [{ rows: [{ kind: "tool_call", toolCallId: "call-old" }] }];
+    let replayed: Promise<unknown> | undefined;
+    state.onRecover = async ({ canUseTool }) => {
+      replayed = canUseTool("Bash", { command: "uptime" }, { requestId: "perm-old", toolCallId: "call-old" });
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    await runtime.sendMessage({ agentId: "a", conversationId: null, text: "fixture", otid: "a", cwd: "/f" });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(events.filter((e) => e.type === "approval.requested")).toEqual([
+      { type: "approval.requested", conversationId: "conv-a", agentId: "a", request: expect.objectContaining({ requestId: "perm-old", toolCallId: "call-old" }) },
+    ]);
+    runtime.respondApproval("conv-a", "perm-old", { behavior: "allow" });
+    expect(await settles(replayed!)).toEqual({ behavior: "allow" });
+  });
+
+  it("a replayed request whose tool call is in neither history nor this turn's stream stays unanswered", async () => {
+    await twoRunningChats();
+    state.messages = [];
+    state.rows = [];
+    const foreign = state.sessions[0]!.canUseTool("Bash", { command: "uptime" }, { requestId: "perm-x", toolCallId: "call-x" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.filter((e) => e.type === "approval.requested")).toEqual([]);
+    expect(await settles(foreign)).toBe("pending");
+  });
+
+  it("an own request whose tool-call row lands a tick late is still shown (no deadlock)", async () => {
+    await twoRunningChats();
+    state.rows = [];
+    state.messages = [];
+    const pending = state.sessions[0]!.canUseTool("Bash", { command: "uptime" }, { requestId: "perm-late", toolCallId: "call-late" });
+    expect(events.filter((e) => e.type === "approval.requested")).toEqual([]);
+    state.rows = [{ kind: "tool_call", toolCallId: "call-late" }];
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.filter((e) => e.type === "approval.requested").map((e) => e.request?.requestId)).toEqual(["perm-late"]);
+    runtime.respondApproval("conv-a", "perm-late", { behavior: "allow" });
+    expect(await settles(pending)).toEqual({ behavior: "allow" });
+  });
+
+  it("a replayed request whose history lookup outlives the turn is not shown after turn.finished", async () => {
+    events.length = 0;
+    runtime.initRuntime((event) => events.push(event));
+    await connectWith("local", "local");
+    // The turn ends while listMessages is still in flight; releasing the
+    // lookup afterwards must not emit an approval for the finished turn.
+    state.endStream = true;
+    let release!: () => void;
+    state.gate = new Promise<void>((r) => { release = r; });
+    state.messages = [{ rows: [{ kind: "tool_call", toolCallId: "call-old" }] }];
+    let replayed: Promise<unknown> | undefined;
+    state.onRecover = async ({ canUseTool }) => {
+      replayed = canUseTool("Bash", { command: "uptime" }, { requestId: "perm-old", toolCallId: "call-old" });
+    };
+    await runtime.sendMessage({ agentId: "a", conversationId: null, text: "fixture", otid: "a", cwd: "/f" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.map((e) => e.type)).toContain("turn.finished");
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.filter((e) => e.type === "approval.requested")).toEqual([]);
+    runtime.respondApproval("conv-a", "perm-old", { behavior: "allow" });
+    expect(await settles(replayed!)).toBe("pending");
   });
 
   it("a request without a tool call id is treated as this turn's (older server shape)", async () => {
