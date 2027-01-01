@@ -747,13 +747,14 @@ async function runTurn(
     // mid-turn) stays wedged until the runtime re-drives it through canUseTool.
     await turn.session.recoverPendingApprovals({ timeoutMs: 5_000 }).catch(() => undefined);
     // The chip must be true for the turn it labels. The SDK sends the session's
-    // permission mode at runtime start, but the stored device state — shared per
-    // agent, last writer wins — can already differ (a phone's restore-on-attach
-    // had written "unrestricted"), and the turn then ran under THAT state while
-    // the chip read "Ask first" (31 Dec, on device: a shell command ran with no
-    // prompt). Apply the conversation's mode to this session explicitly before
-    // the first message is dispatched; a rejected push fails the turn through the
-    // normal path instead of running under a mode the user did not choose.
+    // permission mode at runtime start, but the turn runs under the
+    // conversation's stored permission state (per conversation, not per agent:
+    // getPermissionModeScopeKey), which can already differ — any client can
+    // write it, and the SDK-matrix check on 31 Dec showed a session created
+    // with a mode does not itself change it. Apply the conversation's mode to
+    // this session explicitly before the first message is dispatched; a
+    // rejected push fails the turn through the normal path instead of running
+    // under a mode the user did not choose.
     await turn.session.changeDeviceState({ permissionMode: turn.permissionMode });
     await turn.session.send(wireContent(text, attachments), { otid });
 

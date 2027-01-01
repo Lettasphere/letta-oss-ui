@@ -198,9 +198,10 @@ describe("permission scope (D02)", () => {
 });
 
 describe("permission mode at turn start (31 Dec)", () => {
-  // The stored device state is shared per agent and last-writer-wins; a session
-  // created with a mode can still run under a different stored state. The chip
-  // must be applied to the turn's own session before the first message.
+  // The turn runs under the conversation's stored permission state (per
+  // conversation), which any client can write; a session created with a mode
+  // does not itself change it. The chip must be applied to the turn's own
+  // session before the first message.
   async function twoRunningChats(): Promise<void> {
     await connectWith("local", "local");
     for (const agentId of ["a", "b"]) {
