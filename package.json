@@ -22,10 +22,10 @@
     "check": "bun run typecheck && bun run lint && bun run test",
     "preview": "vite preview",
     "transpile:electron": "tsc --project src/electron/tsconfig.json",
-    "dist:mac-arm64": "bun run bundle:electron && bun run build && electron-builder --mac --arm64",
-    "dist:mac-x64": "bun run bundle:electron && bun run build && electron-builder --mac --x64",
-    "dist:win": "bun run bundle:electron && bun run build && electron-builder --win --x64",
-    "dist:linux": "bun run bundle:electron && bun run build && electron-builder --linux --x64",
+    "dist:mac-arm64": "bun run bundle:electron && bun run build && electron-builder --mac --arm64 --publish never",
+    "dist:mac-x64": "bun run bundle:electron && bun run build && electron-builder --mac --x64 --publish never",
+    "dist:win": "bun run bundle:electron && bun run build && electron-builder --win --x64 --publish never",
+    "dist:linux": "bun run bundle:electron && bun run build && electron-builder --linux --x64 --publish never",
     "bundle:electron": "bun run transpile:electron && esbuild src/electron/main.ts --bundle --platform=node --format=esm --sourcemap --external:electron --external:@letta-ai/letta-agent-sdk --external:@letta-ai/letta-code --external:'@letta-ai/letta-code/*' --outfile=dist-electron/main.js"
   },
   "dependencies": {
