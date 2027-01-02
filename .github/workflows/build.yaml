@@ -183,7 +183,7 @@ jobs:
       - name: Generate Checksums
         run: |
           cd release-assets
-          sha256sum ./*.dmg ./*.AppImage ./*.exe > SHA256SUMS
+          sha256sum *.dmg *.AppImage *.exe > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create Release
